@@ -7,6 +7,8 @@ import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.units.Mass
 import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.test.core.app.ApplicationProvider
@@ -70,8 +72,8 @@ class HealthSyncIntegrationTest {
         
         // Mock data
         whenever(hcm.readStepsWithFallback(any(), any())).doReturn(5000L)
-        whenever(hcm.readDistanceMeters(any(), any())).doReturn(4200.0)
-        whenever(hcm.readActiveCalories(any(), any())).doReturn(350.0)
+        whenever(hcm.readDistanceMetersOrNull(any(), any())).doReturn(4200.0)
+        whenever(hcm.readActiveCaloriesOrNull(any(), any())).doReturn(350.0)
 
         val manager = HealthSyncManager(context)
         manager.performSync(hcm, HealthSyncWorker.SYNC_MODE_STEPS)
@@ -85,6 +87,26 @@ class HealthSyncIntegrationTest {
         val metric = repo.getMetric(today)
         assertEquals(4.2, metric?.distanceKm ?: 0.0, 0.01)
         assertEquals(350.0, metric?.activeCalories ?: 0.0, 0.01)
+    }
+
+    @Test
+    fun performSync_readsHealthConnectWeightHistoryIntoRoom() = runBlocking {
+        val date = LocalDate.now().toString()
+        val mass = mock<Mass>()
+        whenever(mass.inKilograms).doReturn(74.6)
+        val weight = mock<WeightRecord>()
+        whenever(weight.time).doReturn(Instant.now())
+        whenever(weight.weight).doReturn(mass)
+        whenever(hcm.getGrantedPermissionsOrNull()).doReturn(setOf(
+            HealthPermission.getReadPermission(WeightRecord::class)
+        ))
+        whenever(hcm.readWeightRecordsOrNull(any(), any())).doReturn(listOf(weight))
+
+        HealthSyncManager(context).performSync(hcm, HealthSyncWorker.SYNC_MODE_HISTORY)
+
+        val metric = HealthMetricsRepository.create(context).getMetric(date)
+        assertEquals(74.6, metric?.weightKg ?: 0.0, 0.001)
+        assertTrue(metric?.weightKgSource?.startsWith("health_connect:") == true)
     }
 
     @Test
@@ -112,7 +134,7 @@ class HealthSyncIntegrationTest {
             HealthPermission.getReadPermission(StepsRecord::class)
         ))
         whenever(hcm.readStepsWithFallback(any(), any())).doReturn(1000L)
-        whenever(hcm.readDistanceMeters(any(), any())).doReturn(0.0)
+        whenever(hcm.readDistanceMetersOrNull(any(), any())).doReturn(0.0)
 
         val manager = HealthSyncManager(context)
         manager.performSync(hcm, HealthSyncWorker.SYNC_MODE_STEPS)
@@ -134,7 +156,7 @@ class HealthSyncIntegrationTest {
         ))
         
         whenever(hcm.readStepsWithFallback(any(), any())).doReturn(8000L)
-        whenever(hcm.readDistanceMeters(any(), any())).doReturn(6000.0)
+        whenever(hcm.readDistanceMetersOrNull(any(), any())).doReturn(6000.0)
 
         val manager = HealthSyncManager(context)
         manager.performSync(hcm, HealthSyncWorker.SYNC_MODE_HISTORY)
@@ -217,7 +239,7 @@ class HealthSyncIntegrationTest {
         }
         
         val realSleepSession = recordConstructor.newInstance(*recParams) as SleepSessionRecord
-        whenever(hcm.readSleepSessions(any(), any())).doReturn(listOf(realSleepSession))
+        whenever(hcm.readSleepSessionsOrNull(any(), any())).doReturn(listOf(realSleepSession))
 
         val manager = HealthSyncManager(context)
         manager.performSync(hcm, HealthSyncWorker.SYNC_MODE_SLEEP)
@@ -240,7 +262,7 @@ class HealthSyncIntegrationTest {
         val overlapStart = dayStart.plusSeconds(elapsedSeconds / 2)
         val firstSession = createSleepSession(dayStart, now)
         val overlappingDuplicate = createSleepSession(overlapStart, now)
-        whenever(hcm.readSleepSessions(any(), any())).doReturn(listOf(firstSession, overlappingDuplicate))
+        whenever(hcm.readSleepSessionsOrNull(any(), any())).doReturn(listOf(firstSession, overlappingDuplicate))
 
         HealthSyncManager(context).performSync(hcm, HealthSyncWorker.SYNC_MODE_SLEEP)
 

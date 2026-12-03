@@ -244,6 +244,10 @@ class ProfileActivity : AppCompatActivity() {
             }
         }
 
+        findViewById<View>(R.id.btnViewAppGuide)?.setOnClickListener {
+            startActivity(Intent(this, FeatureTourActivity::class.java))
+        }
+
         findViewById<View>(R.id.btnViewNutritionPolicy)?.setOnClickListener {
             startActivity(Intent(this, NutritionPolicyActivity::class.java))
         }

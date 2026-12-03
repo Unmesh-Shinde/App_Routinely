@@ -17,6 +17,7 @@
     <uses-permission android:name="android.permission.health.READ_TOTAL_CALORIES_BURNED"/>
     <uses-permission android:name="android.permission.health.READ_BASAL_METABOLIC_RATE"/>
     <uses-permission android:name="android.permission.health.READ_DISTANCE"/>
+    <uses-permission android:name="android.permission.health.READ_WEIGHT"/>
     <uses-permission android:name="android.permission.health.READ_EXERCISE"/>
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY"/>
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"/>
@@ -62,6 +63,12 @@
         <activity
             android:name=".SignupActivity"
             android:exported="false"
+            android:theme="@style/Theme.DailyRoutine"/>
+
+        <activity
+            android:name=".FeatureTourActivity"
+            android:exported="false"
+            android:label="Welcome to Routinely"
             android:theme="@style/Theme.DailyRoutine"/>
 
         <activity

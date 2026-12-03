@@ -45,6 +45,12 @@ android {
     kotlinOptions {
         jvmTarget = '11'
     }
+
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+        }
+    }
 }
 
 dependencies {
@@ -53,6 +59,9 @@ dependencies {
     implementation 'com.google.firebase:firebase-auth'
     implementation 'com.google.firebase:firebase-appcheck-playintegrity'
     debugImplementation 'com.google.firebase:firebase-appcheck-debug'
+
+    // Drive authorization is requested only when the user manually backs up or restores.
+    implementation 'com.google.android.gms:play-services-auth:21.6.0'
 
     implementation 'androidx.core:core-ktx:1.12.0'
     implementation 'androidx.appcompat:appcompat:1.6.1'
@@ -94,4 +103,5 @@ dependencies {
     testImplementation 'androidx.work:work-testing:2.9.0'
     testImplementation 'org.mockito:mockito-core:5.14.2'
     testImplementation 'org.mockito.kotlin:mockito-kotlin:5.4.0'
+    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
 }

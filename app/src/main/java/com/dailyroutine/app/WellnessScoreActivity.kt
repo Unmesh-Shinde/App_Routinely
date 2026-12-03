@@ -33,6 +33,11 @@ class WellnessScoreActivity : AppCompatActivity() {
     private lateinit var tvNutritionWeight: TextView
     private lateinit var tvStepsWeight: TextView
     private lateinit var tvTotalWeight: TextView
+    private lateinit var weightMixRingView: WeightMixRingView
+    private lateinit var tvRingLegendSleep: TextView
+    private lateinit var tvRingLegendNutrition: TextView
+    private lateinit var tvRingLegendWorkout: TextView
+    private lateinit var tvRingLegendSteps: TextView
 
     private val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
     private val lastValidSliderValues = mutableMapOf<Slider, Float>()
@@ -69,6 +74,11 @@ class WellnessScoreActivity : AppCompatActivity() {
         tvNutritionWeight = findViewById(R.id.tvNutritionWeight)
         tvStepsWeight = findViewById(R.id.tvStepsWeight)
         tvTotalWeight = findViewById(R.id.tvTotalWeight)
+        weightMixRingView = findViewById(R.id.weightMixRingView)
+        tvRingLegendSleep = findViewById(R.id.tvRingLegendSleep)
+        tvRingLegendNutrition = findViewById(R.id.tvRingLegendNutrition)
+        tvRingLegendWorkout = findViewById(R.id.tvRingLegendWorkout)
+        tvRingLegendSteps = findViewById(R.id.tvRingLegendSteps)
 
         findViewById<MaterialButton>(R.id.btnSaveWeights).setOnClickListener {
             saveWeights()
@@ -151,11 +161,17 @@ class WellnessScoreActivity : AppCompatActivity() {
         tvNutritionWeight.text = formatFactorWeight(n)
         tvStepsWeight.text = formatFactorWeight(st)
 
+        weightMixRingView.setWeights(sleep = s, nutrition = n, workout = w, steps = st)
+        tvRingLegendSleep.text = "${(s * 10).toInt()}%"
+        tvRingLegendNutrition.text = "${(n * 10).toInt()}%"
+        tvRingLegendWorkout.text = "${(w * 10).toInt()}%"
+        tvRingLegendSteps.text = "${(st * 10).toInt()}%"
+
         val total = s + w + n + st
         tvTotalWeight.text = "Total: ${formatFactorWeight(total)}"
 
         if (total != 10f) {
-            tvTotalWeight.setTextColor(android.graphics.Color.RED)
+            tvTotalWeight.setTextColor(ContextCompat.getColor(this, R.color.nutritionWarning))
         } else {
             tvTotalWeight.setTextColor(getColor(R.color.textPrimary))
         }

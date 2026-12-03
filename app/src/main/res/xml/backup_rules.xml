@@ -9,7 +9,10 @@
     <exclude domain="sharedpref" path="routine_progress_pref.xml" />
     <exclude domain="sharedpref" path="reminders_pref.xml" />
     <exclude domain="sharedpref" path="plans_pref.xml" />
+    <exclude domain="sharedpref" path="wellness_score_pref.xml" />
     <exclude domain="sharedpref" path="calorie_cache_pref.xml" />
     <exclude domain="sharedpref" path="app_prefs.xml" />
+    <!-- Health history is included only in the explicit, user-triggered Drive backup. -->
+    <exclude domain="database" path="routinely.db" />
 </full-backup-content>
 

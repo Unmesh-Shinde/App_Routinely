@@ -67,7 +67,10 @@ internal class TemplateManager<T : PlannableTemplate<I>, I : PlannableItem>(
         endDate: String,
         copyItem: (I) -> I,
         saveCopiedItemsByDate: (Map<String, List<I>>) -> Unit,
-        validateCopiedItems: (Map<String, List<I>>) -> String? = { null }
+        validateCopiedItems: (Map<String, List<I>>) -> String? = { null },
+        transformCopiedItems: (Map<String, List<I>>) -> Map<String, List<I>> = { it },
+        resolveRangeConflicts: Boolean = false,
+        replaceConflictingRangeMarkers: Boolean = false
     ): TemplateApplyResult = synchronized(lock) {
         val template = readTemplates().firstOrNull { it.id == templateId }
             ?: return@synchronized TemplateApplyResult(applied = false)
@@ -87,7 +90,7 @@ internal class TemplateManager<T : PlannableTemplate<I>, I : PlannableItem>(
             val appliedEnd = LocalDate.parse(appliedRange.endDate)
             !end.isBefore(appliedStart) && !start.isAfter(appliedEnd)
         }
-        if (conflict != null) return@synchronized TemplateApplyResult(applied = false, conflictRange = conflict)
+        if (conflict != null && !resolveRangeConflicts) return@synchronized TemplateApplyResult(applied = false, conflictRange = conflict)
 
         val copiedItems = mutableMapOf<String, List<I>>()
         for (offset in 0 until totalDays) {
@@ -95,12 +98,18 @@ internal class TemplateManager<T : PlannableTemplate<I>, I : PlannableItem>(
             val date = start.plusDays(offset.toLong()).toString()
             copiedItems[date] = template.itemsByDayOffset[templateOffset].orEmpty().map(copyItem)
         }
-        val validationFailure = validateCopiedItems(copiedItems)
+        val resolvedItems = transformCopiedItems(copiedItems)
+        val validationFailure = validateCopiedItems(resolvedItems)
         if (!validationFailure.isNullOrBlank()) {
             return@synchronized TemplateApplyResult(applied = false, failureReason = validationFailure)
         }
-        saveCopiedItemsByDate(copiedItems)
-        writeRanges(existingRanges + AppliedTemplateRange(
+        saveCopiedItemsByDate(resolvedItems)
+        val rangesAfterResolution = if (replaceConflictingRangeMarkers) existingRanges.filterNot { appliedRange ->
+            val appliedStart = LocalDate.parse(appliedRange.startDate)
+            val appliedEnd = LocalDate.parse(appliedRange.endDate)
+            !end.isBefore(appliedStart) && !start.isAfter(appliedEnd)
+        } else existingRanges
+        writeRanges(rangesAfterResolution + AppliedTemplateRange(
             templateId = template.id,
             templateName = template.name,
             startDate = start.toString(),

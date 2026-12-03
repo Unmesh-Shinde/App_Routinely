@@ -53,6 +53,7 @@ class MainActivity : AppCompatActivity() {
     private var headerBackground: AnimatedHeaderBackgroundDrawable? = null
     private var entranceAnimationPlayed = false
     private var homeSavedInstanceState: Bundle? = null
+    private var featureTourPending = false
     private val dataUpdatedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             updateDashboard()
@@ -198,10 +199,15 @@ class MainActivity : AppCompatActivity() {
 
         initializeFirstRunState()
 
+        if (!FeatureTourPreferences.hasSeen(this)) {
+            featureTourPending = true
+            startActivity(Intent(this, FeatureTourActivity::class.java))
+        }
+
         HealthSyncWorker.scheduleAutoSync(this)
 
         findViewById<View>(android.R.id.content).postDelayed({
-            firstLaunchPermissionFlow.startIfNeeded()
+            if (!featureTourPending) firstLaunchPermissionFlow.startIfNeeded()
         }, 300)
 
         findViewById<View>(android.R.id.content).postDelayed({
@@ -449,6 +455,13 @@ class MainActivity : AppCompatActivity() {
         updateDashboard()
 
         firstLaunchPermissionFlow.onResume()
+        if (featureTourPending && FeatureTourPreferences.hasSeen(this)) {
+            featureTourPending = false
+            HealthSyncWorker.scheduleAutoSync(this)
+            findViewById<View>(android.R.id.content).postDelayed({
+                firstLaunchPermissionFlow.startIfNeeded()
+            }, 300)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

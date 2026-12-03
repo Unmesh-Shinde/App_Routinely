@@ -14,7 +14,6 @@ class HealthMetricsRoomWriter(internal val repository: HealthMetricsRepository) 
         sleepHours: Double? = null,
         activeCalories: Double? = null,
         totalCalories: Double? = null,
-        heartPoints: Double? = null,
         distanceKm: Double? = null,
         weightKg: Double? = null,
         source: String? = null
@@ -27,7 +26,6 @@ class HealthMetricsRoomWriter(internal val repository: HealthMetricsRepository) 
                 sleepHours = sleepHours,
                 activeCalories = activeCalories,
                 totalCalories = totalCalories,
-                heartPoints = heartPoints,
                 distanceKm = distanceKm,
                 weightKg = weightKg,
                 source = source

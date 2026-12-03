@@ -21,6 +21,7 @@ open class HealthConnectManager(private val context: Context) : IHealthConnectMa
         HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
         HealthPermission.getReadPermission(BasalMetabolicRateRecord::class),
         HealthPermission.getReadPermission(DistanceRecord::class),
+        HealthPermission.getReadPermission(WeightRecord::class),
         HealthPermission.getReadPermission(ExerciseSessionRecord::class),
         "android.permission.health.READ_HEALTH_DATA_HISTORY",
         "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"
@@ -177,6 +178,29 @@ open class HealthConnectManager(private val context: Context) : IHealthConnectMa
             java.util.concurrent.TimeUnit.MILLISECONDS.toMinutes(totalMillis)
         } catch (e: Exception) {
             Log.w("HealthConnectManager", "Walking duration read failed", e)
+            null
+        }
+    }
+
+    override suspend fun readWeightRecordsOrNull(startTime: Instant, endTime: Instant): List<WeightRecord>? {
+        return try {
+            val records = mutableListOf<WeightRecord>()
+            var pageToken: String? = null
+            do {
+                val response = healthConnectClient.readRecords(
+                    ReadRecordsRequest(
+                        WeightRecord::class,
+                        timeRangeFilter = TimeRangeFilter.between(startTime, endTime),
+                        pageSize = 1000,
+                        pageToken = pageToken
+                    )
+                )
+                records += response.records
+                pageToken = response.pageToken
+            } while (pageToken != null)
+            records
+        } catch (e: Exception) {
+            Log.w("HealthConnectManager", "Weight history read failed", e)
             null
         }
     }

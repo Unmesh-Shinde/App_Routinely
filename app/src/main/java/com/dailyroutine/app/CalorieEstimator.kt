@@ -51,6 +51,9 @@ object CalorieEstimator {
         for ((key, rawValue) in allEntries) {
             if (rawValue !is String) continue
             val (storedTitle, storedDesc) = extractTitleAndDescFromKey(key)
+            // A title-only or fuzzy-description match can hide nutritionally important edits.
+            // Reuse learned nutrition only when supplied details match after normalization.
+            if (normDesc.isNotBlank() && normDesc != storedDesc) continue
             val storedCombined = buildCombinedQuery(storedTitle, storedDesc)
 
             val score = calculateSimilarity(targetCombined, storedCombined)

@@ -147,42 +147,40 @@ object NutritionPdfExporter {
                 "2. Daily Meal Category Limits",
                 listOf(
                     "Each calendar date allows up to two active meals per category (Breakfast, Lunch, Dinner, Snack). This limits saved plan entries; AI request quotas are separate.",
-                    "Deleting a meal frees up layout display space on your schedule, allowing replacement meals to be added."
+                    "Deleting a meal frees an active meal slot but does not restore the date/category's addition or replacement estimate allowance."
                 )
             )
 
             drawSection(
-                "3. AI Estimation Tokens & Delete-Replacement Credits",
+                "3. AI Estimation Allowances",
                 listOf(
-                    "Base AI Quota: Each category receives 2 AI calculation tokens per day.",
-                    "Delete-Replacement Credit: Deleting a meal grants 1 replacement AI token for that category today.",
-                    "Zero-Cost Local Memory: Adding a meal that matches a previously learned meal name uses local offline cache with 0 token cost."
+                    "Each category and calendar date has up to 9 permanent fresh-estimate requests: 2 initial meal estimates, 1 replacement estimate, and up to 6 estimates for two edits on each of three meal entries.",
+                    "Historical edits use the meal date's allowance. Allowances never expire or transfer between dates. Deleting a meal does not use or restore an allowance.",
+                    "A local cache hit uses no AI request; a fresh estimate does."
                 )
             )
 
             drawSection(
                 "4. Per-Meal Edit Cap & Lifetime Rules",
                 listOf(
-                    "Updating AI Fields: Changing a meal's Name, Details, or Category consumes 1 allowed edit (capped at 2 lifetime edits per meal).",
+                    "Updating AI Fields: Changing a meal's Name, Details, or Category, or requesting a fresh estimate, consumes 1 allowed edit (capped at 2 lifetime edits per meal).",
                     "Unlimited Non-AI Updates: Adjusting meal time or toggling reminder switches does NOT consume edit attempts."
                 )
             )
 
             drawSection(
-                "5. Overnight Off-Peak Batch Queue",
+                "5. Automatic Retry Schedule & Batch Queue",
                 listOf(
-                    "When network delays or temporary server busy states occur after 3 immediate retries, meal calculations are queued for overnight processing.",
-                    "Overnight queue items are processed sequentially (1 by 1 in FIFO order) between 12 AM and 6 AM, ensuring results are ready in the morning."
+                    "When temporary network or server errors occur on an initial estimate, the meal is queued for automatic retries at 30 minutes, 45 minutes, and 1 hour, followed by overnight and morning retry windows at 12 AM, 2 AM, 6 AM, and 8 AM.",
+                    "Queued items are processed sequentially (up to 4 due meals per background run)."
                 )
             )
 
             drawSection(
-                "6. Refined 3-Day Discipline Streak System",
+                "6. Automatic Estimate Retries",
                 listOf(
-                    "Primary Meal Requirement: Days count toward a streak ONLY IF at least 1 primary meal (Breakfast, Lunch, or Dinner) is logged.",
-                    "Edit Streak Reward: 3 qualifying days with 0 edits unlocks +1 bonus edit per meal for the next 3 days.",
-                    "Delete Streak Reward: 3 qualifying days with 0 deletes unlocks +1 extra delete-replacement credit per category for the next 3 days.",
-                    "Automatic Lapse: Streak bonuses remain active for 3 days and automatically lapse on Day 4."
+                    "Failed estimates use a separate automatic retry allowance of up to 8 retries per category and calendar date, tied to the meal date.",
+                    "Automatic retries do not consume your 9 manual estimate allowances."
                 )
             )
 
@@ -195,7 +193,7 @@ object NutritionPdfExporter {
             drawSection(
                 "7. User Declaration & Compliance",
                 listOf(
-                    "By acknowledging this policy, the user agrees to log meals clearly without grammatical errors and adhere to fair-use guidelines.",
+                    "By acknowledging this policy, the user confirms that they have read and understood the fair-use rules for Routinely's AI Nutrition features.",
                     ackStatusLine
                 )
             )

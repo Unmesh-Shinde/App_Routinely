@@ -21,7 +21,7 @@ class WellnessEngineTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         context.getSharedPreferences("health_data_pref", Context.MODE_PRIVATE).edit().clear().commit()
-        context.getSharedPreferences("plans_pref", Context.MODE_PRIVATE).edit().clear().commit()
+        resetPlanRoomStoreForTest(context)
         context.getSharedPreferences("routine_progress_pref", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
@@ -116,13 +116,13 @@ class WellnessEngineTest {
     }
 
     @Test
-    fun calculateActiveBurnForDate_includesHistoricalStepsAndHeartPoints() {
+    fun calculateActiveBurnForDate_doesNotUseLegacyHeartPointsCache() {
         context.getSharedPreferences("health_data_pref", Context.MODE_PRIVATE)
             .edit().putFloat("hist_heart_pts_2026-07-09", 10.0f).apply()
 
         val burn = WellnessEngine.calculateActiveBurnForDate(context, "2026-07-09", steps = 1000, weight = 70.0)
 
-        assertTrue(burn > 40.0)
+        assertTrue(burn < 40.0)
     }
 
     @Test

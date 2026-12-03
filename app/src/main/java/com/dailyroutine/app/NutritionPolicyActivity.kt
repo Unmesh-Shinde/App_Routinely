@@ -1,8 +1,7 @@
 package com.dailyroutine.app
 
 import android.content.Intent
-import android.content.res.Configuration
-import android.graphics.Color
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Bundle
 import android.view.Menu
@@ -43,9 +42,11 @@ class NutritionPolicyActivity : AppCompatActivity() {
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 101, 0, "Download PDF").apply {
+        menu.add(0, 101, 0, "Download Policy").apply {
             setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-            setIcon(android.R.drawable.ic_menu_save)
+            icon = ContextCompat.getDrawable(this@NutritionPolicyActivity, R.drawable.ic_pdf)?.mutate()?.apply {
+                setTint(ContextCompat.getColor(this@NutritionPolicyActivity, R.color.textPrimary))
+            }
         }
         return true
     }
@@ -91,6 +92,23 @@ class NutritionPolicyActivity : AppCompatActivity() {
 
         val isAlreadyAck = UserSettingsStore.hasAcknowledgedNutritionPolicy(this)
         val ackDate = UserSettingsStore.getNutritionPolicyAcknowledgedDate(this)
+        val states = arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_enabled))
+        btnAck.backgroundTintList = ColorStateList(
+            states,
+            intArrayOf(
+                ContextCompat.getColor(this, R.color.cardStroke),
+                ContextCompat.getColor(this, R.color.nutritionHeaderBg)
+            )
+        )
+        btnAck.setTextColor(
+            ColorStateList(
+                states,
+                intArrayOf(
+                    ContextCompat.getColor(this, R.color.textSecondary),
+                    ContextCompat.getColor(this, android.R.color.white)
+                )
+            )
+        )
 
         if (isAlreadyAck) {
             cbAck.isChecked = true
@@ -99,6 +117,7 @@ class NutritionPolicyActivity : AppCompatActivity() {
             tvStatusDate.visibility = View.VISIBLE
             tvStatusDate.text = "✓ Acknowledged on ${ackDate ?: "record"}"
         } else {
+            btnAck.isEnabled = cbAck.isChecked
             cbAck.setOnCheckedChangeListener { _, isChecked ->
                 btnAck.isEnabled = isChecked
             }

@@ -26,8 +26,9 @@ class HealthDataManager(private val context: Context) {
         private const val KEY_WEIGHT_HISTORY = "weight_history_data"
         private const val KEY_SOURCE_APP = "connected_health_app_name"
         private const val KEY_MOVE_MINS = "move_minutes_count"
-        private const val KEY_HEART_POINTS = "heart_points_count"
         private const val KEY_LAST_SYNC = "last_background_sync_time"
+        private const val KEY_STEPS_SYNCED_PREFIX = "wellness_steps_synced_"
+        private const val KEY_SLEEP_SYNCED_PREFIX = "wellness_sleep_synced_"
         private const val KEY_DISTANCE_VAL = "distance_val"
         private const val KEY_INITIAL_HISTORY_SYNC_DONE = "initial_history_sync_done"
         private const val KEY_SYNCED_HEALTH_CONNECT_SOURCE = "synced_health_connect_source_pkg"
@@ -35,8 +36,6 @@ class HealthDataManager(private val context: Context) {
         private const val KEY_HIST_STEPS_SYNCED_PREFIX = "hist_steps_synced_"
         private const val KEY_HIST_SLEEP_PREFIX = "hist_sleep_"
         private const val KEY_HIST_CALS_PREFIX = "hist_cals_"
-        private const val KEY_HIST_HEART_POINTS_PREFIX = "hist_heart_pts_"
-        private const val KEY_HIST_HEART_POINTS_SYNCED_PREFIX = "hist_heart_pts_synced_"
         private const val KEY_HIST_DISTANCE_PREFIX = "hist_dist_"
         private const val KEY_HIST_WALKING_DURATION_PREFIX = "hist_walk_minutes_"
         private const val KEY_HIST_ACTIVE_CALS_PREFIX = "hist_active_cals_"
@@ -64,13 +63,14 @@ class HealthDataManager(private val context: Context) {
 
     fun getLastSyncTime(): String = prefs.getString(KEY_LAST_SYNC, "Never") ?: "Never"
     fun setLastSyncTime(time: String) = prefs.edit().putString(KEY_LAST_SYNC, time).apply()
+    fun markWellnessMetricSynced(date: String, isSteps: Boolean) {
+        prefs.edit().putBoolean((if (isSteps) KEY_STEPS_SYNCED_PREFIX else KEY_SLEEP_SYNCED_PREFIX) + date, true).apply()
+    }
+    fun isWellnessMetricSynced(date: String, isSteps: Boolean): Boolean =
+        prefs.getBoolean((if (isSteps) KEY_STEPS_SYNCED_PREFIX else KEY_SLEEP_SYNCED_PREFIX) + date, false)
 
     fun getMoveMinutes(): Int = prefs.getInt(KEY_MOVE_MINS, 0)
     fun setMoveMinutes(mins: Int) = prefs.edit().putInt(KEY_MOVE_MINS, mins).apply()
-
-    // Legacy cached input retained for WellnessEngine's existing calorie formula. The
-    // sync pipeline no longer reads, requests, or writes Heart Points.
-    fun getHeartPoints(): Int = prefs.getInt(KEY_HEART_POINTS, 0)
 
     fun getConnectedAppName(): String = if (isConnected()) "Health Connect" else "None"
 
@@ -98,11 +98,12 @@ class HealthDataManager(private val context: Context) {
             val healthKeys = setOf(
                 KEY_IS_CONNECTED, KEY_STEPS, KEY_SLEEP, KEY_CALORIES, KEY_WEIGHT,
                 KEY_WEIGHT_HISTORY, KEY_SOURCE_APP, KEY_MOVE_MINS,
-                KEY_HEART_POINTS, KEY_LAST_SYNC, KEY_DISTANCE_VAL,
+                KEY_LAST_SYNC, KEY_DISTANCE_VAL,
                 KEY_INITIAL_HISTORY_SYNC_DONE, KEY_SYNCED_HEALTH_CONNECT_SOURCE, "last_finalized_day"
             )
             val editor = prefs.edit()
-            prefs.all.keys.filter { key -> key in healthKeys || key.startsWith("hist_") }
+            prefs.all.keys.filter { key -> key in healthKeys || key.startsWith("hist_") ||
+                key.startsWith(KEY_STEPS_SYNCED_PREFIX) || key.startsWith(KEY_SLEEP_SYNCED_PREFIX) }
                 .forEach(editor::remove)
             editor.apply()
         }
@@ -277,8 +278,6 @@ class HealthDataManager(private val context: Context) {
     fun getHistoricalWalkingDuration(date: String): Long =
         prefs.getLong(KEY_HIST_WALKING_DURATION_PREFIX + date, 0L)
 
-    fun getHistoricalHeartPoints(date: String): Double = prefs.getFloat("hist_heart_pts_$date", 0.0f).toDouble()
-
     fun pruneHistoricalData(retentionDays: Int = SYNC_HISTORY_DAYS) {
         val cutoff = LocalDate.now().minusDays((retentionDays - 1).toLong())
         val historicalPrefixes = listOf(
@@ -287,8 +286,6 @@ class HealthDataManager(private val context: Context) {
             KEY_HIST_SLEEP_PREFIX,
             KEY_HIST_CALS_PREFIX,
             KEY_HIST_ACTIVE_CALS_PREFIX,
-            KEY_HIST_HEART_POINTS_PREFIX,
-            KEY_HIST_HEART_POINTS_SYNCED_PREFIX,
             KEY_HIST_DISTANCE_PREFIX,
             KEY_HIST_WALKING_DURATION_PREFIX,
             KEY_WATER_HISTORY_PREFIX

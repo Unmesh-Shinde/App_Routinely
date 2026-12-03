@@ -2,6 +2,14 @@
 
 This project is edited by multiple tools and AI coding assistants. The changelog is the shared memory between them.
 
+## Current meal-data and AI-quota decisions
+
+- Meal and workout plans, templates, and entries are user data. Room on the device is their source of truth; the Cloudflare backend must not persist or synchronize those records. Google Drive backup is an explicit user action and is separate from Android Auto Backup.
+- Cloudflare remains responsible for authenticated AI requests and authoritative manual request quotas. The fixed meal-estimate allowance is 9 requests per meal date and category: 2 additions, 6 edits (two per meal across two original meals and one replacement), and 1 replacement estimate. Deleting a meal uses no AI request and restores no allowance. Automatic retry allowances remain separate and date-keyed.
+- Fixed date/category quota buckets are the only supported meal-estimate allowances.
+- Health Connect data is device sourced and retained in Room for the app's 180-day history. Include persisted Room health rows in the user's explicit Drive archive; do not rely on app-owned cloud synchronization for these metrics.
+- Heart Points are not an active dashboard or calorie-estimation input. Keep no Health Connect permission, ingestion, backup, or user-facing behavior for Heart Points. If a future Android health metric is evaluated for that dashboard slot, add it as a separately reviewed metric with its source, permissions, data model, and migration documented.
+
 ## Required before editing
 
 1. Read `CHANGELOG.md`.

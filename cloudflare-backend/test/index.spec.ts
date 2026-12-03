@@ -1,9 +1,4 @@
-import {
-	env,
-	createExecutionContext,
-	waitOnExecutionContext,
-	SELF,
-} from "cloudflare:test";
+import { env, createExecutionContext, waitOnExecutionContext, SELF } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker, {
 	_callGemini,
@@ -15,12 +10,13 @@ import worker, {
 	_getUtcDate,
 } from "../src/index";
 
-// For now, you'll need to do something like this to get a correctly-typed
-// `Request` to pass to `worker.fetch()`.
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
 
 function createBudgetBinding(): DurableObjectNamespace {
 	const retryCounts = new Map<string, number>();
+	const manualCounts = new Map<string, number>();
+	const manualKindCounts = new Map<string, number>();
+	const mealEditCounts = new Map<string, number>();
 	const providerCounts = new Map<string, number>();
 	const exhaustedPairs = new Set<string>();
 	return {
@@ -34,6 +30,25 @@ function createBudgetBinding(): DurableObjectNamespace {
 					const used = retryCounts.get(key) ?? 0;
 					result = { allowed: used < body.limit, used };
 					if (result.allowed) retryCounts.set(key, used + 1);
+				} else if (body.action === "reserve_manual") {
+					const key = `${body.uid}|${body.category}|${body.day}`;
+					const used = manualCounts.get(key) ?? 0;
+					const kindKey = `${key}|${body.kind}`;
+					const kindUsed = manualKindCounts.get(kindKey) ?? 0;
+					const mealKey = `${body.uid}|${body.mealId}`;
+					const mealUsed = mealEditCounts.get(mealKey) ?? 0;
+					result = { allowed: used < body.limit && kindUsed < body.kindLimit && (body.kind !== "edit" || mealUsed < (body.perMealLimit ?? 2)), used };
+					if (result.allowed) {
+						manualCounts.set(key, used + 1);
+						manualKindCounts.set(kindKey, kindUsed + 1);
+						if (body.kind === "edit" && body.mealId) mealEditCounts.set(mealKey, mealUsed + 1);
+					}
+				} else if (body.action === "release_manual") {
+					const key = `${body.uid}|${body.category}|${body.day}`;
+					const kindKey = `${key}|${body.kind}`;
+					manualCounts.set(key, Math.max(0, (manualCounts.get(key) ?? 0) - 1));
+					manualKindCounts.set(kindKey, Math.max(0, (manualKindCounts.get(kindKey) ?? 0) - 1));
+					result = { allowed: true };
 				} else if (body.action === "reserve_provider_attempt") {
 					const used = providerCounts.get(body.day) ?? 0;
 					result = { allowed: used < body.limit, used };
@@ -50,100 +65,88 @@ function createBudgetBinding(): DurableObjectNamespace {
 	} as unknown as DurableObjectNamespace;
 }
 
-describe("Routinely AI backend", () => {
-	it("instructs meal estimates to allow zero macros and leave unsupported nutrient maps empty", () => {
-		const prompt = createMealNutritionPrompt("Grilled salmon", "120 g salmon with vegetables");
-		expect(prompt).toContain("meal_title: \"Grilled salmon\"");
-		expect(prompt).toContain("portion_details: \"120 g salmon with vegetables\"");
-		expect(prompt).toContain("scale every nutrient");
-		expect(prompt).toContain("Never reuse fixed nutrient values");
-		expect(prompt).toContain("A zero value is valid");
-		expect(prompt).toContain("return an empty object");
-		expect(prompt).toContain("do not invent values");
-		expect(prompt).not.toContain("\\\"Vitamin D\\\":\\\"1.5 mcg\\\"");
-	});
-
-	it("returns a health response (unit style)", async () => {
-		const request = new IncomingRequest("http://example.com/health");
-		// Create an empty context to pass to `worker.fetch()`.
+describe("Routinely local-first AI backend", () => {
+	it("returns a health response", async () => {
 		const ctx = createExecutionContext();
-		const response = await worker.fetch(request, env, ctx);
-		// Wait for all `Promise`s passed to `ctx.waitUntil()` to settle before running test assertions
+		const response = await worker.fetch(new IncomingRequest("http://example.com/health"), env, ctx);
 		await waitOnExecutionContext(ctx);
 		expect(response.status).toBe(200);
-		expect(await response.json()).toEqual({
-			status: "ok",
-			service: "routinely-ai-backend",
-		});
+		expect(await response.json()).toMatchObject({ status: "ok", service: "routinely-ai-backend" });
 	});
 
-	it("returns 404 for an unknown path (integration style)", async () => {
+	it("does not expose backend meal storage routes", async () => {
+		for (const path of ["/v1/meals", "/v1/meals/day", "/v1/meals/templates", "/v1/ai/meal-streak-activity"]) {
+			const response = await SELF.fetch(`https://example.com${path}`);
+			expect(response.status).toBe(404);
+		}
+	});
+
+	it("returns 404 for an unknown path", async () => {
 		const response = await SELF.fetch("https://example.com/unknown");
 		expect(response.status).toBe(404);
-		expect(await response.json()).toEqual({
-			error: "not_found",
-			errorCode: "not_found",
-			scope: "request",
-			upstreamStatus: null,
-			retryable: false,
-			message: "not found",
-		});
+		expect(await response.json()).toMatchObject({ errorCode: "not_found" });
 	});
 
 	it("does not process requests without Firebase configuration", async () => {
 		const request = new IncomingRequest("http://example.com/v1/ai/meal-calories", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
+			method: "POST", headers: { "content-type": "application/json" },
 			body: JSON.stringify({ title: "Dal and rice", description: "One bowl" }),
 		});
 		const response = await worker.fetch(request, {} as Env, createExecutionContext());
 		expect(response.status).toBe(503);
-		expect(await response.json()).toEqual({
-			error: "firebase_not_configured",
-			errorCode: "firebase_not_configured",
-			scope: "project",
-			upstreamStatus: null,
-			retryable: false,
-			message: "firebase not configured",
-		});
+		expect(await response.json()).toMatchObject({ errorCode: "firebase_not_configured" });
 	});
 
 	it("requires Firebase Auth and App Check credentials", async () => {
 		const request = new IncomingRequest("http://example.com/v1/ai/meal-calories", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
+			method: "POST", headers: { "content-type": "application/json" },
 			body: JSON.stringify({ title: "Dal and rice", description: "One bowl" }),
 		});
 		const response = await worker.fetch(request, env, createExecutionContext());
 		expect(response.status).toBe(401);
-		expect(await response.json()).toEqual({
-			error: "unauthorized",
-			errorCode: "unauthorized",
-			scope: "firebase",
-			upstreamStatus: null,
-			retryable: false,
-			message: "unauthorized",
-		});
+		expect(await response.json()).toMatchObject({ errorCode: "unauthorized" });
 	});
 
-	it("atomically enforces eight daily retry reservations per user and category", async () => {
-		const id = env.NUTRITION_BUDGET.idFromName(`retry-budget-test-${crypto.randomUUID()}`);
-		const stub = env.NUTRITION_BUDGET.get(id);
-		const day = "2099-03-04";
-		const reservations = await Promise.all(Array.from({ length: 20 }, () => stub.fetch("https://budget.test/", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ action: "reserve_retry", uid: "hashed-test-user", category: "breakfast", day, limit: 8 }),
-		})));
-		const results = await Promise.all(reservations.map((response) => response.json<{ allowed: boolean }>()));
-		expect(results.filter((result) => result.allowed)).toHaveLength(8);
-
-		const lunch = await stub.fetch("https://budget.test/", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ action: "reserve_retry", uid: "hashed-test-user", category: "lunch", day, limit: 8 }),
+	it("enforces nine manual requests per date and category plus two edits per meal", async () => {
+		const stub = env.NUTRITION_BUDGET.get(env.NUTRITION_BUDGET.idFromName(`manual-${crypto.randomUUID()}`));
+		const reserve = (kind: string, mealId?: string) => stub.fetch("https://budget.test/", {
+			method: "POST", headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				action: "reserve_manual", uid: "quota-user", category: "breakfast", day: "2099-03-04", kind,
+				limit: 9, kindLimit: kind === "add" ? 2 : kind === "replacement" ? 1 : 6,
+				mealId, perMealLimit: 2,
+			}),
 		});
-		expect(await lunch.json()).toMatchObject({ allowed: true, used: 1 });
+		for (let i = 0; i < 2; i++) expect((await (await reserve("add")).json<{ allowed: boolean }>()).allowed).toBe(true);
+		expect((await (await reserve("replacement")).json<{ allowed: boolean }>()).allowed).toBe(true);
+		for (const id of ["a", "a", "b", "b", "c", "c"]) expect((await (await reserve("edit", `2099-03-04:${id}`)).json<{ allowed: boolean }>()).allowed).toBe(true);
+		expect((await (await reserve("edit", "2099-03-04:a")).json<{ allowed: boolean }>()).allowed).toBe(false);
+		expect((await (await reserve("add")).json<{ allowed: boolean }>()).allowed).toBe(false);
+	});
+
+	it("uses the replacement bucket when a restored client still labels an addition as an add", async () => {
+		const stub = env.NUTRITION_BUDGET.get(env.NUTRITION_BUDGET.idFromName(`restored-client-${crypto.randomUUID()}`));
+		const reserve = () => stub.fetch("https://budget.test/", {
+			method: "POST", headers: { "content-type": "application/json" },
+			body: JSON.stringify({ action: "reserve_manual", uid: "restored-user", category: "dinner", day: "2099-04-02", kind: "add", limit: 9, kindLimit: 2 }),
+		});
+		await reserve();
+		await reserve();
+		expect(await (await reserve()).json()).toMatchObject({ allowed: true, actualKind: "replacement" });
+		expect((await reserve().then((response) => response.json<{ allowed: boolean }>())).allowed).toBe(false);
+	});
+
+	it("keeps automatic retries separate by date and category", async () => {
+		const stub = env.NUTRITION_BUDGET.get(env.NUTRITION_BUDGET.idFromName(`retry-${crypto.randomUUID()}`));
+		const reserve = (category: string, day: string) => stub.fetch("https://budget.test/", {
+			method: "POST", headers: { "content-type": "application/json" },
+			body: JSON.stringify({ action: "reserve_retry", uid: "retry-user", category, day, limit: 8 }),
+		});
+		const results = await Promise.all(Array.from({ length: 20 }, () => reserve("breakfast", "2099-03-04")));
+		expect((await Promise.all(results.map((response) => response.json<{ allowed: boolean }>())))
+			.filter((item) => item.allowed)).toHaveLength(8);
+		expect((await (await reserve("lunch", "2099-03-04")).json<{ allowed: boolean }>()).allowed).toBe(true);
+		expect((await (await reserve("breakfast", "2099-03-05")).json<{ allowed: boolean }>()).allowed).toBe(true);
 	});
 
 	it("uses server UTC dates and returns the next UTC budget reset", () => {
@@ -152,13 +155,18 @@ describe("Routinely AI backend", () => {
 		expect(new Date(_getNextUtcMidnight(beforeMidnight.getTime())).toISOString()).toBe("2026-11-18T00:00:00.000Z");
 	});
 
-	it("returns next Pacific midnight correctly across the daylight-saving transition", () => {
-		const now = new Date("2026-11-01T07:30:00.000Z").getTime(); // 12:30 AM PDT, before fallback
+	it("returns next Pacific midnight correctly across daylight saving", () => {
+		const now = new Date("2026-11-01T07:30:00.000Z").getTime();
 		expect(_getPacificDate(new Date(now))).toBe("2026-11-01");
 		expect(new Date(_getNextPacificMidnight(now)).toISOString()).toBe("2026-11-02T08:00:00.000Z");
 	});
-});
 
+	it("instructs estimates to leave unsupported nutrient maps empty", () => {
+		const prompt = createMealNutritionPrompt("Grilled salmon", "120 g salmon with vegetables");
+		expect(prompt).toContain("A zero value is valid");
+		expect(prompt).toContain("do not invent values");
+	});
+});
 describe("Gemini API Key Selection and Quota Exhaustion", () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();

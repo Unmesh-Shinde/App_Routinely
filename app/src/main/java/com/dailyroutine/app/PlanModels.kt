@@ -56,7 +56,8 @@ data class Meal(
     val nutritionRetryStage: String? = null,
     val nextNutritionRetryAt: Long = 0L,
     val nutritionAutoRetriesExhausted: Boolean = false,
-    val nutritionOvernightWindowStartAt: Long = 0L
+    val nutritionOvernightWindowStartAt: Long = 0L,
+    val isTemplateMeal: Boolean = false
 ) : PlannableItem {
     fun formatTime(): String {
         val h = if (hour == 0 || hour == 12) 12 else hour % 12

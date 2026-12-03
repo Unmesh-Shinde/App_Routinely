@@ -41,7 +41,6 @@ class HealthMetricsRoomWriterTest {
         assertTrue(writer.upsertMetric(date = "2026-07-09", steps = 8500L, stepsSynced = true))
         assertTrue(writer.upsertMetric(date = "2026-07-09", sleepHours = 7.5))
         assertTrue(writer.upsertMetric(date = "2026-07-09", totalCalories = 2200.0))
-        assertTrue(writer.upsertMetric(date = "2026-07-09", heartPoints = 21.0))
         assertTrue(writer.upsertMetric(date = "2026-07-09", distanceKm = 6.2))
         assertTrue(writer.upsertMetric(date = "2026-07-09", weightKg = 73.1))
 
@@ -51,7 +50,6 @@ class HealthMetricsRoomWriterTest {
         assertTrue(metric?.stepsSynced == true)
         assertEquals(7.5, metric?.sleepHours ?: 0.0, 0.001)
         assertEquals(2200.0, metric?.totalCalories ?: 0.0, 0.001)
-        assertEquals(21.0, metric?.heartPoints ?: 0.0, 0.001)
         assertEquals(6.2, metric?.distanceKm ?: 0.0, 0.001)
         assertEquals(73.1, metric?.weightKg ?: 0.0, 0.001)
     }

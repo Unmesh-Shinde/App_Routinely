@@ -29,13 +29,13 @@ class UiResourceContractsTest {
 
     @Test
     fun healthSync_usesHealthConnectOnlyAndReadsAllAvailableOrigins() {
-        val manifest = File("app/src/main/AndroidManifest.xml").readText()
+        val manifest = readProjectFile("src/main/AndroidManifest.xml", "app/src/main/AndroidManifest.xml")
         val mainActivity = readSourceText("MainActivity.kt")
         val sleepActivity = readSourceText("SleepTrackingActivity.kt")
         val healthConnectManager = readSourceText("HealthConnectManager.kt")
         val healthConnectInterface = readSourceText("IHealthConnectManager.kt")
         val syncCoordinator = readSourceText("HealthConnectSyncCoordinator.kt")
-        val gradle = File("app/build.gradle").readText()
+        val gradle = readProjectFile("build.gradle", "app/build.gradle")
 
         assertTrue("Manual sync must no longer scan or present fitness app choices", !mainActivity.contains("HealthAppScanner"))
         assertTrue(!mainActivity.contains("FitnessApp"))
@@ -73,9 +73,87 @@ class UiResourceContractsTest {
 
         val wellnessCard = layout.substringAfter("android:id=\"@+id/cardWellnessScore\"").substringBefore("</com.google.android.material.card.MaterialCardView>")
         assertTrue(!wellnessCard.contains("app:strokeColor="))
-        assertTrue(wellnessCard.contains("android:text=\"Daily Wellness Score\""))
-        assertTrue(wellnessCard.contains("android:layout_height=\"82dp\""))
+        assertTrue(wellnessCard.contains("android:text=\"Daily Habit Score\""))
+        assertTrue(wellnessCard.contains("android:layout_height=\"98dp\""))
+        assertTrue(wellnessCard.contains("Based on today's tracked habits"))
+        assertTrue(wellnessCard.contains("@+id/tvWellnessCoverage"))
         assertTrue(layout.contains("app:strokeColor=\"@color/m3_premium_stroke\""))
+    }
+
+    @Test
+    fun dailyHabitScore_requiresDateSpecificHealthSyncAndProvidesFactorBreakdown() {
+        val updater = readSourceText("HomeDashboardUpdater.kt")
+        val healthData = readSourceText("HealthDataManager.kt")
+
+        assertTrue(updater.contains("isWellnessMetricSynced(todayStr, isSteps = true)"))
+        assertTrue(updater.contains("isWellnessMetricSynced(todayStr, isSteps = false)"))
+        assertTrue(updater.contains("Today's habit breakdown"))
+        assertTrue(updater.contains("Waiting for a successful sync"))
+        assertTrue(healthData.contains("wellness_steps_synced_"))
+        assertTrue(healthData.contains("wellness_sleep_synced_"))
+        assertTrue(updater.contains("\"Workout\" to if (workoutTotal > 0)"))
+        assertTrue(updater.contains("No workouts planned · not scored"))
+        assertTrue(updater.contains("\"Nutrition\" to if (nutritionTotal > 0)"))
+        assertTrue(updater.contains("\"Steps\" to when"))
+        assertTrue(updater.contains("\"Sleep\" to when"))
+        assertTrue(updater.contains("No sleep data available · not scored"))
+        assertTrue(updater.contains("setNeutralButton(\"Configure\")"))
+        assertTrue(updater.contains("textSize = 16f"))
+        assertTrue(updater.contains("StyleSpan(Typeface.BOLD)"))
+        assertTrue(updater.contains("setLayout(width, android.view.WindowManager.LayoutParams.WRAP_CONTENT)"))
+        assertTrue(updater.contains("WellnessScoreActivity::class.java"))
+    }
+
+    @Test
+    fun addMealDialog_keepsReminderVisibleAndUsesScrollableCompactGuidance() {
+        val dialog = readResourceText("layout/dialog_edit_meal.xml")
+        val category = dialog.indexOf("@+id/spinnerMealType")
+        val reminder = dialog.indexOf("@+id/swMealReminder")
+        val description = dialog.indexOf("@+id/etMealNotes")
+
+        assertTrue(dialog.startsWith("<?xml"))
+        assertTrue(dialog.contains("<ScrollView"))
+        assertTrue(reminder > category && reminder < description)
+        assertTrue(dialog.contains("android:text=\"Set Reminder\""))
+        assertTrue(dialog.contains("@+id/swForceFreshNutrition"))
+        assertTrue(dialog.contains("Request a fresh nutrition estimate"))
+        assertTrue(dialog.contains("android:text=\"Meal Title\""))
+        assertTrue(dialog.contains("android:hint=\"Enter a title for this meal\""))
+        assertTrue(dialog.contains("android:hint=\"Describe the meal in detail\""))
+        assertTrue(dialog.contains("clear meal name and describe the main ingredients"))
+        assertTrue(!dialog.contains("Please enter the meal title and details carefully without spelling"))
+    }
+
+    @Test
+    fun mealEdit_canBypassNutritionCacheAndReportsCacheOrFreshEstimate() {
+        val editor = readSourceText("DietPlanActivity.kt")
+        val search = readSourceText("CalorieSearchEngine.kt")
+
+        assertTrue(editor.contains("forceFresh = forceFresh"))
+        assertTrue(editor.contains("if (forceFresh) null else CalorieEstimator.getLearnedMealNutrition"))
+        assertTrue(editor.contains("swForceFreshNutrition.visibility = View.VISIBLE"))
+        assertTrue(editor.contains("Saved with cached nutrition"))
+        assertTrue(editor.contains("Nutrition estimate updated"))
+        assertTrue(search.contains("findCachedNutrition(context, title, description, cacheKey, forceFresh)"))
+        assertTrue(search.contains("if (forceFresh) return null"))
+        assertTrue(editor.contains("(meal == null || selectedCategory != meal.mealType)"))
+    }
+
+    @Test
+    fun mealEdit_closesBeforeFetchAndQueuesIfTheLimitWinsARace() {
+        val editor = readSourceText("DietPlanActivity.kt")
+        val aiLimitCheck = editor.indexOf("planManager.isAiTokenLimitReached(aiUsageDate, selectedCategory)")
+        val dismissBeforeFetch = editor.indexOf("dialog.dismiss()", aiLimitCheck)
+        val fetchRequest = editor.indexOf("CalorieSearchEngine.getMealNutritionWithRetries(", aiLimitCheck)
+
+        assertTrue(aiLimitCheck >= 0)
+        assertTrue(dismissBeforeFetch > aiLimitCheck && dismissBeforeFetch < fetchRequest)
+        assertTrue(editor.contains("queueFirstRetry(meal ?: Meal(), result.code, deferredAt)"))
+        assertTrue(editor.contains("Meal saved; estimate queued for retry"))
+        val blockedManualQuota = editor.indexOf("result.code == \"ai_daily_limit_reached\" && result.scope == \"user_budget\"")
+        val retryFallback = editor.indexOf("if (result.code == \"ai_daily_limit_reached\")", fetchRequest)
+        assertTrue(blockedManualQuota > fetchRequest && retryFallback > blockedManualQuota)
+        assertTrue(editor.contains("This blocked attempt does not qualify for automatic retries"))
     }
 
     @Test
@@ -115,7 +193,7 @@ class UiResourceContractsTest {
         assertTrue(wellness < nutrition && nutrition < workout && workout < tracking)
         assertTrue(tracking < hydration && hydration < reminders && reminders < syncNow && syncNow < syncLogs)
 
-        val homeContent = layout.substringAfter("android:id=\"@+id/homeScroll\"").substringBefore("<!-- Daily Wellness Score Card -->")
+        val homeContent = layout.substringAfter("android:id=\"@+id/homeScroll\"").substringBefore("<!-- Daily Habit Score Card -->")
         assertTrue(homeContent.contains("android:layout_height=\"match_parent\""))
         assertEquals(5, countOccurrences(layout, "<Space android:layout_width=\"match_parent\" android:layout_height=\"0dp\" android:layout_weight=\"1\"/>"))
 
@@ -125,7 +203,7 @@ class UiResourceContractsTest {
         assertTrue(hydrationControl.contains("@+id/btnWaterMinus"))
         assertTrue(hydrationControl.contains("@+id/btnWaterPlus"))
         assertTrue(hydrationControl.contains("android:gravity=\"center\""))
-        assertTrue(hydrationControl.contains("android:layout_marginHorizontal=\"8dp\""))
+        assertTrue(hydrationControl.contains("android:layout_marginHorizontal=\"4dp\""))
 
         val syncRow = layout.substringBefore("android:id=\"@+id/btnHealthSync\"").substringAfterLast("<LinearLayout")
         assertTrue(!syncRow.contains("android:layout_marginTop="))
@@ -184,8 +262,8 @@ class UiResourceContractsTest {
         }
         assertTrue(readResourceText("layout/activity_weight.xml").contains("@drawable/ic_weight"))
         assertTrue(readResourceText("layout/activity_distance.xml").contains("@drawable/ic_steps"))
-        assertTrue(readResourceText("layout/item_meal.xml").contains("@drawable/ic_meal"))
-        assertTrue(readResourceText("layout/item_exercise.xml").contains("@drawable/ic_workout"))
+        assertTrue(readResourceText("layout/item_meal.xml").contains("com.dailyroutine.app.MealIconView"))
+        assertTrue(readResourceText("layout/item_exercise.xml").contains("com.dailyroutine.app.MealIconView"))
     }
 
     @Test
@@ -199,7 +277,7 @@ class UiResourceContractsTest {
 		assertEquals(5, countOccurrences(settings, "createPinInput("))
 		assertTrue(settings.contains("inputType = InputType.TYPE_CLASS_NUMBER"))
 		assertTrue(settings.contains("transformationMethod = PinMaskTransformationMethod()"))
-		assertTrue(settings.contains("setSingleLine(true)\n\t\t\ttransformationMethod = PinMaskTransformationMethod()"))
+        assertTrue(settings.replace(Regex("\\s+"), " ").contains("setSingleLine(true) transformationMethod = PinMaskTransformationMethod()"))
 		assertTrue(settings.contains("var isRevealed = false"))
 		assertTrue(settings.contains("isRevealed = !isRevealed"))
 		assertTrue(settings.contains("editText.transformationMethod = if (isRevealed) null else PinMaskTransformationMethod()"))
@@ -404,6 +482,11 @@ class UiResourceContractsTest {
         return readResourceText(relativeResPath)
             .let(colorPattern::findAll)
             .associate { match -> match.groupValues[1] to match.groupValues[2].uppercase() }
+    }
+
+    private fun readProjectFile(vararg paths: String): String {
+        val file = paths.map(::File).firstOrNull { it.exists() } ?: error("Could not find project file: ${paths.joinToString()}")
+        return file.readText()
     }
 
     private fun readResourceText(relativeResPath: String): String {

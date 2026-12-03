@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:fillViewport="false"
+    android:clipToPadding="false">
+
+<LinearLayout
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
@@ -79,23 +85,23 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Meal plan limit: Up to two active meals per category (Breakfast, Lunch, Dinner, Snack) on each date. Gemini request allowances are separate.\n\nPlease enter the meal title and details carefully without spelling or grammatical errors. The text is used directly to calculate calories and nutrients, so clear and accurate descriptions produce the best results."
+                android:text="For a better nutrition estimate, use a clear meal name and describe the main ingredients. Up to 2 meals are allowed per category each day."
                 android:textColor="@color/textSecondary"
-                android:textSize="13sp"
-                android:lineSpacingExtra="2.5dp"/>
+                android:textSize="12sp"
+                android:lineSpacingExtra="1dp"/>
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
     <TextView
         style="@style/LabelText"
-        android:text="Meal Name"/>
+        android:text="Meal Title"/>
 
     <EditText
         android:id="@+id/etMealName"
         android:layout_width="match_parent"
         android:layout_height="52dp"
         android:layout_marginTop="6dp"
-        android:hint="e.g. Greek Yogurt with Nuts"
+        android:hint="Enter a title for this meal"
         android:background="@drawable/bg_field"
         android:paddingHorizontal="12dp"
         android:inputType="textCapSentences"/>
@@ -112,6 +118,14 @@
         android:layout_marginTop="6dp"
         android:background="@drawable/bg_field"/>
 
+    <androidx.appcompat.widget.SwitchCompat
+        android:id="@+id/swMealReminder"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Set Reminder"
+        android:checked="true"/>
+
     <TextView
         style="@style/LabelText"
         android:layout_marginTop="18dp"
@@ -127,6 +141,14 @@
         android:background="@drawable/bg_field"
         android:padding="12dp"
         android:inputType="textMultiLine|textCapSentences"/>
+
+    <androidx.appcompat.widget.SwitchCompat
+        android:id="@+id/swForceFreshNutrition"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:text="Request a fresh nutrition estimate"
+        android:visibility="gone" />
 
     <TextView
         android:id="@+id/tvMealPercentLimitWarning"
@@ -164,12 +186,5 @@
             android:textColor="@android:color/white"/>
     </LinearLayout>
 
-    <androidx.appcompat.widget.SwitchCompat
-        android:id="@+id/swMealReminder"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:text="Set Reminder"
-        android:checked="true"/>
-
 </LinearLayout>
+</ScrollView>

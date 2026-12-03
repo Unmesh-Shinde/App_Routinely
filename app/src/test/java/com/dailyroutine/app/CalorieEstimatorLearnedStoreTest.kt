@@ -22,7 +22,8 @@ class CalorieEstimatorLearnedStoreTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         context.getSharedPreferences("learned_meal_nutrition_store", Context.MODE_PRIVATE).edit().clear().commit()
-        context.getSharedPreferences("plans_pref", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("calorie_cache_pref_v7", Context.MODE_PRIVATE).edit().clear().commit()
+        resetPlanRoomStoreForTest(context)
     }
 
     @Test
@@ -75,6 +76,37 @@ class CalorieEstimatorLearnedStoreTest {
         // Distinct meal (< 95% similarity) should return null
         val distinctMatch = CalorieEstimator.getLearnedMealNutrition(context, "Grilled Salmon Steak", "With steamed asparagus")
         assertNull(distinctMatch)
+    }
+
+    @Test
+    fun getLearnedMealNutrition_rejectsChangedAmountsAndUnits() {
+        val nutrition = MealNutritionInfo(calories = 310, carbsG = 46.0)
+        val originalDescription = "150 g cooked rice with peas, carrots, onions, tomatoes, and olive oil"
+        CalorieEstimator.saveLearnedMeal(context, "Cooked Rice", originalDescription, nutrition)
+
+        assertNotNull(CalorieEstimator.getLearnedMealNutrition(context, "Cooked Rice", originalDescription))
+        assertNull(CalorieEstimator.getLearnedMealNutrition(context, "Cooked Rice", originalDescription.replace("150", "100")))
+        assertNull(CalorieEstimator.getLearnedMealNutrition(context, "Cooked Rice", originalDescription.replace("150 g", "150 ml")))
+        assertNull(CalorieEstimator.getLearnedMealNutrition(context, "Cooked Rice", originalDescription.replace("peas", "beef")))
+        assertNull(CalorieEstimator.getLearnedMealNutrition(context, "Cooked Rice", originalDescription.replace("olive oil", "water")))
+    }
+
+    @Test
+    fun findCachedNutrition_forceFreshBypassesLearnedAndExactEntries() {
+        val title = "Cooked Rice"
+        val description = "150 g cooked rice"
+        val cacheKey = "v7_nutrition|title=cooked rice|desc=150 g cooked rice"
+        val cache = context.getSharedPreferences("calorie_cache_pref_v7", Context.MODE_PRIVATE)
+        val learned = MealNutritionInfo(calories = 210)
+        val exactCache = MealNutritionInfo(calories = 215)
+        CalorieEstimator.saveLearnedMeal(context, title, description, learned)
+        cache.edit().putString(cacheKey, Gson().toJson(exactCache)).commit()
+
+        assertNull(CalorieSearchEngine.findCachedNutrition(context, title, description, cacheKey, forceFresh = true))
+        assertEquals(210, CalorieSearchEngine.findCachedNutrition(context, title, description, cacheKey, forceFresh = false)?.calories)
+
+        CalorieEstimator.clearSmartCache(context)
+        assertEquals(215, CalorieSearchEngine.findCachedNutrition(context, title, description, cacheKey, forceFresh = false)?.calories)
     }
 
     @Test

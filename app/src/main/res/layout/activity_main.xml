@@ -122,12 +122,12 @@
             android:orientation="vertical"
             android:baselineAligned="false">
 
-            <!-- Daily Wellness Score Card -->
+            <!-- Daily Habit Score Card -->
             <com.google.android.material.card.MaterialCardView
                 android:id="@+id/cardWellnessScore"
                 style="?attr/materialCardViewElevatedStyle"
                 android:layout_width="match_parent"
-                android:layout_height="82dp"
+                android:layout_height="98dp"
                 app:cardCornerRadius="24dp"
                 app:cardBackgroundColor="@color/surfaceWellness">
                 <LinearLayout
@@ -173,19 +173,37 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Daily Wellness Score"
+                            android:text="Daily Habit Score"
                             android:textSize="14sp"
                             android:textStyle="bold"
                             android:textColor="@color/textPrimary"/>
+                        <TextView
+                            android:id="@+id/tvWellnessDescription"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="Based on today's tracked habits"
+                            android:textSize="12sp"
+                            android:maxLines="1"
+                            android:ellipsize="end"
+                            android:textColor="@color/textSecondary"/>
                         <TextView
                             android:id="@+id/tvWellnessMsg"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="A quick read of your movement, rest and routine."
+                            android:text="Log or sync habits to see your score."
                             android:textSize="11sp"
-                            android:maxLines="2"
+                            android:maxLines="1"
                             android:ellipsize="end"
+                            android:textColor="@color/textSecondary"/>
+                        <TextView
+                            android:id="@+id/tvWellnessCoverage"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="Based on 0 of 4 habits"
+                            android:textSize="11sp"
                             android:textColor="@color/textSecondary"/>
                     </LinearLayout>
                 </LinearLayout>
@@ -211,7 +229,7 @@
                     app:strokeColor="@color/m3_premium_stroke"
                     app:rippleColor="@color/healthNutrition">
                     <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal" android:paddingHorizontal="16dp" android:gravity="center_vertical">
-                        <ImageView android:layout_width="44dp" android:layout_height="44dp" android:contentDescription="Nutrition" android:padding="10dp" app:srcCompat="@drawable/ic_meal" app:tint="@color/healthNutrition"/>
+                        <ImageView android:layout_width="44dp" android:layout_height="44dp" android:background="@drawable/bg_dash_badge_nutrition" android:contentDescription="Nutrition" android:padding="10dp" app:srcCompat="@drawable/ic_meal" app:tint="@color/healthNutrition"/>
                         <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:orientation="vertical">
                             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Nutrition" android:textSize="15sp" android:textStyle="bold" android:textColor="@color/textPrimary"/>
                             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Plan meals" android:textSize="11sp" android:textColor="@color/textSecondary"/>
@@ -231,7 +249,7 @@
                     app:strokeColor="@color/m3_premium_stroke"
                     app:rippleColor="@color/healthWorkout">
                     <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal" android:paddingHorizontal="16dp" android:gravity="center_vertical">
-                        <ImageView android:layout_width="44dp" android:layout_height="44dp" android:contentDescription="Workout" android:padding="10dp" app:srcCompat="@drawable/ic_workout" app:tint="@color/healthWorkout"/>
+                        <ImageView android:layout_width="44dp" android:layout_height="44dp" android:background="@drawable/bg_dash_badge_workout" android:contentDescription="Workout" android:padding="10dp" app:srcCompat="@drawable/ic_workout" app:tint="@color/healthWorkout"/>
                         <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:orientation="vertical">
                             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Workout" android:textSize="15sp" android:textStyle="bold" android:textColor="@color/textPrimary"/>
                             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Train smart" android:textSize="11sp" android:textColor="@color/textSecondary"/>
@@ -274,8 +292,30 @@
                         app:strokeColor="@color/m3_premium_stroke"
                         app:cardBackgroundColor="@color/m3_premium_container">
                         <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="12dp" android:gravity="center">
-                            <ImageView android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="Step tracker" android:padding="10dp" app:srcCompat="@drawable/ic_steps" app:tint="@color/healthWalking"/>
-                            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="Step Tracker" android:textStyle="bold" android:textSize="13sp" android:textColor="@color/textPrimary" android:gravity="center"/>
+                            <FrameLayout android:layout_width="52dp" android:layout_height="52dp">
+                                <com.google.android.material.progressindicator.CircularProgressIndicator
+                                    android:id="@+id/progressSteps"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_gravity="center"
+                                    android:max="10000"
+                                    android:progress="0"
+                                    app:indicatorSize="50dp"
+                                    app:trackThickness="4dp"
+                                    app:trackCornerRadius="4dp"
+                                    app:indicatorColor="@color/healthWalking"
+                                    app:trackColor="#292196F3"/>
+                                <ImageView
+                                    android:layout_width="36dp"
+                                    android:layout_height="36dp"
+                                    android:layout_gravity="center"
+                                    android:background="@drawable/bg_circle_walking"
+                                    android:contentDescription="Step tracker"
+                                    android:padding="8dp"
+                                    app:srcCompat="@drawable/ic_steps"
+                                    app:tint="@color/healthWalking"/>
+                            </FrameLayout>
+                            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="Step Tracker" android:textStyle="bold" android:textSize="13sp" android:textColor="@color/textPrimary" android:gravity="center"/>
                             <TextView android:id="@+id/tvValSteps" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0" android:textSize="15sp" android:textStyle="bold" android:textColor="@color/healthWalking"/>
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
@@ -291,8 +331,30 @@
                         app:strokeColor="@color/m3_premium_stroke"
                         app:cardBackgroundColor="@color/m3_premium_container">
                         <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="12dp" android:gravity="center">
-                            <ImageView android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="Sleep" android:padding="10dp" app:srcCompat="@drawable/ic_sleep" app:tint="@color/healthSleep"/>
-                            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="Sleep" android:textStyle="bold" android:textSize="13sp" android:textColor="@color/textPrimary" android:gravity="center"/>
+                            <FrameLayout android:layout_width="52dp" android:layout_height="52dp">
+                                <com.google.android.material.progressindicator.CircularProgressIndicator
+                                    android:id="@+id/progressSleep"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_gravity="center"
+                                    android:max="480"
+                                    android:progress="0"
+                                    app:indicatorSize="50dp"
+                                    app:trackThickness="4dp"
+                                    app:trackCornerRadius="4dp"
+                                    app:indicatorColor="@color/healthSleep"
+                                    app:trackColor="#295E35B1"/>
+                                <ImageView
+                                    android:layout_width="36dp"
+                                    android:layout_height="36dp"
+                                    android:layout_gravity="center"
+                                    android:background="@drawable/bg_circle_sleep"
+                                    android:contentDescription="Sleep"
+                                    android:padding="8dp"
+                                    app:srcCompat="@drawable/ic_sleep"
+                                    app:tint="@color/healthSleep"/>
+                            </FrameLayout>
+                            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="Sleep" android:textStyle="bold" android:textSize="13sp" android:textColor="@color/textPrimary" android:gravity="center"/>
                             <TextView android:id="@+id/tvValSleep" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0h" android:textSize="15sp" android:textStyle="bold" android:textColor="@color/healthSleep"/>
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
@@ -359,7 +421,7 @@
                         app:strokeColor="@color/m3_premium_stroke"
                         app:cardBackgroundColor="@color/m3_premium_container">
                         <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="12dp" android:gravity="center">
-                            <ImageView android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="Weight" android:padding="10dp" app:srcCompat="@drawable/ic_weight" app:tint="@color/healthWeight"/>
+                            <ImageView android:layout_width="44dp" android:layout_height="44dp" android:background="@drawable/bg_dash_badge_weight" android:contentDescription="Weight" android:padding="10dp" app:srcCompat="@drawable/ic_weight" app:tint="@color/healthWeight"/>
                             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="Weight" android:textStyle="bold" android:textSize="13sp" android:textColor="@color/textPrimary" android:gravity="center"/>
                             <TextView android:id="@+id/tvValWeight" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0 kg" android:textSize="15sp" android:textStyle="bold" android:textColor="@color/healthWeight"/>
                         </LinearLayout>
@@ -393,13 +455,32 @@
                         android:gravity="center"
                         android:orientation="horizontal"
                         android:paddingHorizontal="8dp">
-                        <ImageView
-                            android:id="@+id/ivWaterDrop"
-                            android:layout_width="28dp"
-                            android:layout_height="28dp"
-                            android:contentDescription="@string/hydration_label"
-                            app:srcCompat="@drawable/ic_water"
-                            app:tint="@color/healthHydration"/>
+                        <FrameLayout
+                            android:layout_width="40dp"
+                            android:layout_height="40dp">
+                            <com.google.android.material.progressindicator.CircularProgressIndicator
+                                android:id="@+id/progressWater"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="center"
+                                android:max="2500"
+                                android:progress="0"
+                                app:indicatorSize="38dp"
+                                app:trackThickness="3.5dp"
+                                app:trackCornerRadius="3dp"
+                                app:indicatorColor="@color/healthHydration"
+                                app:trackColor="#2903A9F4"/>
+                            <ImageView
+                                android:id="@+id/ivWaterDrop"
+                                android:layout_width="26dp"
+                                android:layout_height="26dp"
+                                android:layout_gravity="center"
+                                android:background="@drawable/bg_circle_water"
+                                android:padding="5dp"
+                                android:contentDescription="@string/hydration_label"
+                                app:srcCompat="@drawable/ic_water"
+                                app:tint="@color/healthHydration"/>
+                        </FrameLayout>
                         <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
@@ -476,44 +557,108 @@
 
             <Space android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"/>
 
-            <LinearLayout
+            <!-- Health Connect Status Card -->
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/cardHealthSyncStatus"
+                style="?attr/materialCardViewElevatedStyle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal">
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnHealthSync"
-                    style="@style/Widget.Material3.Button.TonalButton"
-                    android:layout_width="0dp"
+                app:cardCornerRadius="20dp"
+                app:cardBackgroundColor="@color/m3_premium_container"
+                app:strokeWidth="1dp"
+                app:strokeColor="@color/m3_premium_stroke">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Sync Now"
-                    app:icon="@drawable/ic_health_sync"
-                    android:textSize="12sp"
-                    android:textAllCaps="false"
-                    app:cornerRadius="16dp"
-                    app:iconSize="20dp"
-                    app:iconGravity="textStart"
-                    android:backgroundTint="#14E91E63"
-                    android:textColor="@color/healthSync"
-                    app:iconTint="@color/healthSync"/>
-                <Space android:layout_width="12dp" android:layout_height="wrap_content"/>
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnSyncLogs"
-                    style="@style/Widget.Material3.Button.TonalButton"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Sync Logs"
-                    app:icon="@drawable/ic_sync_logs"
-                    app:iconSize="20dp"
-                    app:iconGravity="textStart"
-                    android:textSize="12sp"
-                    android:textAllCaps="false"
-                    app:cornerRadius="16dp"
-                    app:backgroundTint="@color/cardBg"
-                    android:textColor="@color/textSecondary"
-                    app:iconTint="@color/textSecondary"/>
-            </LinearLayout>
+                    android:orientation="vertical"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="10dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="8dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Health Connect"
+                            android:textColor="@color/textPrimary"
+                            android:textSize="12sp"
+                            android:textStyle="bold"/>
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:gravity="end|center_vertical"
+                            android:orientation="horizontal">
+
+                            <ImageView
+                                android:id="@+id/ivHealthSyncDot"
+                                android:layout_width="8dp"
+                                android:layout_height="8dp"
+                                android:contentDescription="@null"
+                                app:srcCompat="@drawable/bg_status_dot"
+                                app:tint="@color/textSecondary"/>
+
+                            <TextView
+                                android:id="@+id/tvHealthSyncStatus"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="6dp"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="Not connected"
+                                android:textColor="@color/textSecondary"
+                                android:textSize="11sp"/>
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnHealthSync"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Sync Now"
+                            app:icon="@drawable/ic_health_sync"
+                            android:textSize="12sp"
+                            android:textAllCaps="false"
+                            app:cornerRadius="16dp"
+                            app:iconSize="20dp"
+                            app:iconGravity="textStart"
+                            android:backgroundTint="#14E91E63"
+                            android:textColor="@color/healthSync"
+                            app:iconTint="@color/healthSync"/>
+                        <Space android:layout_width="12dp" android:layout_height="wrap_content"/>
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnSyncLogs"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Sync Logs"
+                            app:icon="@drawable/ic_sync_logs"
+                            app:iconSize="20dp"
+                            app:iconGravity="textStart"
+                            android:textSize="12sp"
+                            android:textAllCaps="false"
+                            app:cornerRadius="16dp"
+                            app:backgroundTint="@color/cardBg"
+                            android:textColor="@color/textSecondary"
+                            app:iconTint="@color/textSecondary"/>
+                    </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
 
             <Space android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"/>
 

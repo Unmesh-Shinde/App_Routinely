@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.util.*
@@ -15,9 +17,14 @@ data class TemplateApplyResult(
     val failureReason: String? = null
 )
 
+enum class MealTemplateConflictResolution { PROMPT, REPLACE_EXISTING, KEEP_EXISTING }
+
 internal const val MAX_MEALS_PER_CATEGORY_PER_DAY = 2
 
 class PlanManager(context: Context) {
+    private val appContext = context.applicationContext
+    private val database = RoutinelyDatabase.getInstance(appContext)
+    private val planDao = database.planRecordDao()
     private val prefs: SharedPreferences = context.getSharedPreferences("plans_pref", Context.MODE_PRIVATE)
     private val gson = Gson()
     private val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -42,54 +49,85 @@ class PlanManager(context: Context) {
         )
     }
 
-    private companion object {
+    companion object {
         private const val KEY_DIET_CALENDAR = "diet_calendar_data"
         private const val KEY_WORKOUT_CALENDAR = "workout_calendar_data"
         private const val KEY_MEAL_TEMPLATES = "meal_templates"
         private const val KEY_WORKOUT_TEMPLATES = "workout_templates"
         private const val KEY_APPLIED_MEAL_TEMPLATE_RANGES = "applied_meal_template_ranges"
         private const val KEY_APPLIED_WORKOUT_TEMPLATE_RANGES = "applied_workout_template_ranges"
+        private const val KEY_ROOM_PLAN_MIGRATED = "room_plan_records_migrated_v1"
+        private const val TYPE_MEAL = "meal"
+        private const val TYPE_WORKOUT = "workout"
+        private const val TYPE_MEAL_TEMPLATE = "meal_template"
+        private const val TYPE_WORKOUT_TEMPLATE = "workout_template"
+        private const val TYPE_MEAL_TEMPLATE_RANGE = "meal_template_range"
+        private const val TYPE_WORKOUT_TEMPLATE_RANGE = "workout_template_range"
 
         private val LOCK = Any()
+
+        internal fun resetPlanCacheForTests() {
+            synchronized(LOCK) { PlanCache.diet = null; PlanCache.workout = null }
+        }
+
+        internal fun invalidateSharedPlanCacheAfterRestore() {
+            synchronized(LOCK) { PlanCache.diet = null; PlanCache.workout = null }
+        }
+    }
+
+    private object PlanCache {
+        @Volatile var diet: DietPlan? = null
+        @Volatile var workout: WorkoutPlan? = null
     }
 
     // --- Calendar-Based Diet Plan Management ---
 
-    @Volatile
-    private var cachedDietPlan: DietPlan? = null
+    init {
+        migrateLegacyPlansToRoom()
+    }
 
     fun clearDietData() {
         synchronized(LOCK) {
-            cachedDietPlan = null
-            prefs.edit()
-                .remove(KEY_DIET_CALENDAR)
-                .remove(KEY_MEAL_TEMPLATES)
-                .remove(KEY_APPLIED_MEAL_TEMPLATE_RANGES)
-                .apply()
+            PlanCache.diet = null
+            runRoom { planDao.replaceType(TYPE_MEAL, emptyList()) }
+            runRoom { planDao.replaceType(TYPE_MEAL_TEMPLATE, emptyList()) }
+            runRoom { planDao.replaceType(TYPE_MEAL_TEMPLATE_RANGE, emptyList()) }
+            prefs.edit().remove(KEY_DIET_CALENDAR).remove(KEY_MEAL_TEMPLATES)
+                .remove(KEY_APPLIED_MEAL_TEMPLATE_RANGES).remove("unsynced_meal_drafts").apply()
         }
     }
 
+    /** Drop shared in-memory snapshots after a Room archive restore. */
+    fun invalidatePlanCacheAfterRestore() {
+        invalidateSharedPlanCacheAfterRestore()
+    }
+
     fun clearWorkoutData() {
-        prefs.edit()
+        synchronized(LOCK) {
+            PlanCache.workout = null
+            runRoom { planDao.replaceType(TYPE_WORKOUT, emptyList()) }
+            runRoom { planDao.replaceType(TYPE_WORKOUT_TEMPLATE, emptyList()) }
+            runRoom { planDao.replaceType(TYPE_WORKOUT_TEMPLATE_RANGE, emptyList()) }
+            prefs.edit()
             .remove(KEY_WORKOUT_CALENDAR)
             .remove(KEY_WORKOUT_TEMPLATES)
             .remove(KEY_APPLIED_WORKOUT_TEMPLATE_RANGES)
             .apply()
+        }
     }
 
     private fun getFullDietPlan(): DietPlan {
         synchronized(LOCK) {
-            if (cachedDietPlan != null) {
-                return cachedDietPlan!!
+            if (PlanCache.diet != null) {
+                return PlanCache.diet!!
             }
-            val json = prefs.getString(KEY_DIET_CALENDAR, null)
-            val plan = if (json != null) {
-                val type = object : TypeToken<DietPlan>() {}.type
-                gson.fromJson(json, type) ?: DietPlan()
-            } else {
-                DietPlan()
+            val plan = DietPlan()
+            runRoom { planDao.getByType(TYPE_MEAL) }.forEach { row ->
+                val meal = runCatching { gson.fromJson(row.payloadJson, Meal::class.java) }.getOrNull() ?: return@forEach
+                plan.dailyMeals.getOrPut(row.recordDate ?: return@forEach) { mutableListOf() }.add(meal)
             }
-            cachedDietPlan = plan
+            plan.dailyMeals.values.forEach { it.sortBy { meal -> meal.addedTimestamp } }
+            PlanCache.diet = plan
             return plan
         }
     }
@@ -100,17 +138,45 @@ class PlanManager(context: Context) {
         }
     }
 
+    fun isFutureTemplateMeal(meal: Meal, date: String, today: String = LocalDate.now().toString()): Boolean =
+        meal.isTemplateMeal && date > today
+
     fun getAllDietMealsByDate(): Map<String, List<Meal>> {
         synchronized(LOCK) {
             return getFullDietPlan().dailyMeals.toMap()
         }
     }
 
+    fun replaceMealDayLocally(date: String, meals: List<Meal>) {
+        synchronized(LOCK) {
+            val plan = getFullDietPlan()
+            if (meals.isEmpty()) plan.dailyMeals.remove(date) else plan.dailyMeals[date] = meals.toMutableList()
+            PlanCache.diet = plan
+            persistDietPlan(plan)
+        }
+    }
+
+    fun saveMealTemplateLocally(template: MealTemplate) {
+        val current = getMealTemplates().toMutableList()
+        val index = current.indexOfFirst { it.id == template.id }
+        if (index >= 0) current[index] = template else current.add(template)
+        saveMealTemplates(current)
+    }
+
     private fun saveFullDietPlan(plan: DietPlan) {
         synchronized(LOCK) {
-            cachedDietPlan = plan
-            prefs.edit().putString(KEY_DIET_CALENDAR, gson.toJson(plan)).apply()
+            PlanCache.diet = plan
+            persistDietPlan(plan)
         }
+    }
+
+    private fun persistDietPlan(plan: DietPlan) {
+        val rows = plan.dailyMeals.flatMap { (date, meals) ->
+            meals.mapIndexed { index, meal ->
+                PlanRecordEntity("$TYPE_MEAL|$date|${meal.id}", TYPE_MEAL, date, index, gson.toJson(meal))
+            }
+        }
+        runRoom { planDao.replaceType(TYPE_MEAL, rows) }
     }
 
     fun saveMealForDate(date: String, meal: Meal) {
@@ -133,16 +199,10 @@ class PlanManager(context: Context) {
                 plan.dailyMeals.remove(date)
             }
             saveFullDietPlan(plan)
-            val actionDate = LocalDate.now().toString()
-            recordMealDeleteOccurred(actionDate)
-            grantReplacementCreditOnDelete(actionDate, meal.mealType)
         }
     }
 
     private fun aiTokenKey(date: String, mealType: String) = "ai_token_v1|$date|${mealType.lowercase().trim()}"
-    private fun replacementCreditKey(date: String, mealType: String) = "replacement_credit_v1|$date|${mealType.lowercase().trim()}"
-    private fun dailyEditOccurredKey(date: String) = "daily_edit_occurred|$date"
-    private fun dailyDeleteOccurredKey(date: String) = "daily_delete_occurred|$date"
 
     fun getAiTokenCount(date: String, mealType: String): Int {
         synchronized(LOCK) {
@@ -157,191 +217,58 @@ class PlanManager(context: Context) {
         }
     }
 
-    fun tryReserveAiToken(date: String, mealType: String, baseTokenLimit: Int = 2): Boolean {
+    fun getAiOperationCount(date: String, mealType: String, operationKind: String): Int {
+        val key = "ai_kind_v1|$date|${mealType.lowercase().trim()}|$operationKind"
+        synchronized(LOCK) { return prefs.getInt(key, 0) }
+    }
+
+    fun tryReserveAiToken(date: String, mealType: String, baseTokenLimit: Int = 9, operationKind: String = "edit"): Boolean {
         if (mealType.isBlank()) return false
         synchronized(LOCK) {
             val tokenKey = aiTokenKey(date, mealType)
             val usedTokens = prefs.getInt(tokenKey, 0)
-            val maxAllowedTokens = baseTokenLimit + prefs.getInt(replacementCreditKey(date, mealType), 0)
-            if (usedTokens >= maxAllowedTokens) return false
-            prefs.edit().putInt(tokenKey, usedTokens + 1).apply()
+            if (usedTokens >= baseTokenLimit) return false
+            val kindKey = "ai_kind_v1|$date|${mealType.lowercase().trim()}|$operationKind"
+            val usedKind = prefs.getInt(kindKey, 0)
+            val kindLimit = when (operationKind) {
+                "add" -> 2
+                "replacement" -> 1
+                else -> 6
+            }
+            if (usedKind >= kindLimit) return false
+            prefs.edit().putInt(tokenKey, usedTokens + 1).putInt(kindKey, usedKind + 1).apply()
             return true
         }
     }
 
-    fun releaseAiTokenReservation(date: String, mealType: String) {
+    fun releaseAiTokenReservation(date: String, mealType: String, operationKind: String = "edit") {
         synchronized(LOCK) {
             val key = aiTokenKey(date, mealType)
             val current = prefs.getInt(key, 0)
+            val kindKey = "ai_kind_v1|$date|${mealType.lowercase().trim()}|$operationKind"
+            val kindCurrent = prefs.getInt(kindKey, 0)
             if (current > 0) prefs.edit().putInt(key, current - 1).apply()
+            if (kindCurrent > 0) prefs.edit().putInt(kindKey, kindCurrent - 1).apply()
         }
     }
 
-    fun createAiRequestBudget(date: String, mealType: String): AiRequestBudget {
+    fun createAiRequestBudget(date: String, mealType: String, operationKind: String = "edit", mealId: Int? = null): AiRequestBudget {
         return AiRequestBudget(
             usageDate = date,
             mealType = mealType,
-            reserve = { tryReserveAiToken(date, mealType) },
-            release = { releaseAiTokenReservation(date, mealType) }
+            operationKind = operationKind,
+            mealId = mealId,
+            reserve = { tryReserveAiToken(date, mealType, operationKind = operationKind) },
+            release = { releaseAiTokenReservation(date, mealType, operationKind) }
         )
     }
 
-    fun getReplacementCreditCount(date: String, mealType: String): Int {
-        synchronized(LOCK) {
-            return prefs.getInt(replacementCreditKey(date, mealType), 0)
-        }
-    }
-
-    fun grantReplacementCreditOnDelete(date: String, mealType: String) {
-        if (!mealType.isBlank()) {
-            synchronized(LOCK) {
-                val maxAllowed = getBonusAllowedReplacementCredits(date)
-                val key = replacementCreditKey(date, mealType)
-                val current = prefs.getInt(key, 0)
-                if (current < maxAllowed) {
-                    prefs.edit().putInt(key, current + 1).apply()
-                }
-            }
-        }
-    }
-
-    fun isAiTokenLimitReached(date: String, mealType: String, baseTokenLimit: Int = 2): Boolean {
+    fun isAiTokenLimitReached(date: String, mealType: String, baseTokenLimit: Int = 9): Boolean {
         synchronized(LOCK) {
             val usedTokens = prefs.getInt(aiTokenKey(date, mealType), 0)
-            val maxAllowedTokens = baseTokenLimit + prefs.getInt(replacementCreditKey(date, mealType), 0)
+            val maxAllowedTokens = baseTokenLimit
             return usedTokens >= maxAllowedTokens
         }
-    }
-
-    // --- Streak & Discipline Rewards System ---
-
-    fun hasPrimaryMealLogged(date: String): Boolean {
-        synchronized(LOCK) {
-            val meals = getMealsForDate(date)
-            val primaryTypes = setOf("breakfast", "lunch", "dinner")
-            return meals.any { meal ->
-                !meal.isWaterIntakeSummary && primaryTypes.contains(meal.mealType.lowercase().trim())
-            }
-        }
-    }
-
-    fun recordMealEditOccurred(date: String) {
-        synchronized(LOCK) {
-            prefs.edit().putBoolean(dailyEditOccurredKey(date), true).putInt("edit_streak_days", 0).apply()
-        }
-    }
-
-    fun recordMealDeleteOccurred(date: String) {
-        synchronized(LOCK) {
-            prefs.edit().putBoolean(dailyDeleteOccurredKey(date), true).putInt("delete_streak_days", 0).apply()
-        }
-    }
-
-    fun evaluateStreaks(todayDate: String) {
-        synchronized(LOCK) {
-            val today = runCatching { LocalDate.parse(todayDate) }.getOrElse { LocalDate.now() }
-            val yesterday = today.minusDays(1)
-
-            fun evaluateOperationStreak(
-                streakKey: String,
-                lastEvalKey: String,
-                eventKey: (String) -> String,
-                rewardType: String,
-                bonusKeyPrefix: String
-            ) {
-                val rawLastEvaluated = prefs.getString(lastEvalKey, null)
-                val parsedLastEvaluated = rawLastEvaluated?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-                var streak = prefs.getInt(streakKey, 0)
-                if (rawLastEvaluated != null && parsedLastEvaluated == null) streak = 0
-
-                var date = parsedLastEvaluated?.plusDays(1) ?: yesterday
-                if (date.isAfter(yesterday)) return
-
-                while (!date.isAfter(yesterday)) {
-                    val qualifies = hasPrimaryMealLogged(date.toString()) &&
-                        !prefs.getBoolean(eventKey(date.toString()), false)
-                    streak = if (qualifies) streak + 1 else 0
-
-                    if (streak >= 3) {
-                        // The reward is available on the day after the third qualifying day,
-                        // and for the next two dates: exactly three calendar days in total.
-                        val activeFrom = date.plusDays(1)
-                        val activeUntil = activeFrom.plusDays(2)
-                        if (!today.isBefore(activeFrom) && !today.isAfter(activeUntil)) {
-                            prefs.edit()
-                                .putString("${bonusKeyPrefix}_from_date", activeFrom.toString())
-                                .putString("${bonusKeyPrefix}_until_date", activeUntil.toString())
-                                .apply()
-                            addPendingStreakPopup(rewardType)
-                        }
-                        streak = 0
-                    }
-                    date = date.plusDays(1)
-                }
-
-                prefs.edit()
-                    .putInt(streakKey, streak)
-                    .putString(lastEvalKey, yesterday.toString())
-                    .apply()
-            }
-
-            evaluateOperationStreak(
-                streakKey = "edit_streak_days",
-                lastEvalKey = "last_edit_eval_date",
-                eventKey = ::dailyEditOccurredKey,
-                rewardType = "edit",
-                bonusKeyPrefix = "edit_bonus"
-            )
-            evaluateOperationStreak(
-                streakKey = "delete_streak_days",
-                lastEvalKey = "last_delete_eval_date",
-                eventKey = ::dailyDeleteOccurredKey,
-                rewardType = "delete",
-                bonusKeyPrefix = "delete_bonus"
-            )
-        }
-    }
-
-    private fun addPendingStreakPopup(type: String) {
-        val existing = prefs.getString("pending_streak_popup_type", null)
-        val combined = when {
-            existing == null -> type
-            existing == type -> type
-            else -> "both"
-        }
-        prefs.edit().putString("pending_streak_popup_type", combined).apply()
-    }
-
-    fun consumePendingStreakPopup(): String? {
-        val type = prefs.getString("pending_streak_popup_type", null)
-        if (type != null) {
-            prefs.edit().remove("pending_streak_popup_type").apply()
-        }
-        return type
-    }
-
-    fun isEditBonusActive(todayDate: String): Boolean {
-        return isBonusActive("edit_bonus", todayDate)
-    }
-
-    fun isDeleteBonusActive(todayDate: String): Boolean {
-        return isBonusActive("delete_bonus", todayDate)
-    }
-
-    private fun isBonusActive(keyPrefix: String, date: String): Boolean {
-        val untilDate = prefs.getString("${keyPrefix}_until_date", null) ?: return false
-        val activeFrom = prefs.getString("${keyPrefix}_from_date", null)
-            ?: runCatching { LocalDate.parse(untilDate).minusDays(3).toString() }.getOrNull()
-            ?: return false // Legacy rewards had no start date; infer their original grant date.
-        return date >= activeFrom && date <= untilDate
-    }
-
-    fun getBonusAllowedEdits(todayDate: String): Int {
-        return if (isEditBonusActive(todayDate)) 3 else 2
-    }
-
-    fun getBonusAllowedReplacementCredits(todayDate: String): Int {
-        return if (isDeleteBonusActive(todayDate)) 2 else 1
     }
 
     private fun addDaysToDate(dateStr: String, days: Int): String {
@@ -491,22 +418,53 @@ class PlanManager(context: Context) {
         }
     }
 
+    fun saveEstimatedNutrition(date: String, mealId: Int, info: MealNutritionInfo): Boolean {
+        if (!info.hasAnyNutrition()) return false
+        synchronized(LOCK) {
+            val plan = getFullDietPlan()
+            val meals = plan.dailyMeals[date] ?: return false
+            val index = meals.indexOfFirst { it.id == mealId }
+            if (index < 0) return false
+            meals[index] = meals[index].copy(calories = info.calories, nutritionInfo = info, nutritionErrorCode = null)
+            saveFullDietPlan(plan)
+            return true
+        }
+    }
+
     private fun getMealTemplates(): MutableList<MealTemplate> {
-        val json = prefs.getString(KEY_MEAL_TEMPLATES, null) ?: return mutableListOf()
-        val type = object : TypeToken<MutableList<MealTemplate>>() {}.type
-        return gson.fromJson(json, type) ?: mutableListOf()
+        return runRoom { planDao.getByType(TYPE_MEAL_TEMPLATE) }.mapNotNull { row ->
+            runCatching { gson.fromJson(row.payloadJson, MealTemplate::class.java) }.getOrNull()
+        }.toMutableList()
     }
 
     private fun saveMealTemplates(templates: List<MealTemplate>) {
-        prefs.edit().putString(KEY_MEAL_TEMPLATES, gson.toJson(templates)).apply()
+        val rows = templates.mapIndexed { index, template ->
+            PlanRecordEntity("$TYPE_MEAL_TEMPLATE|${template.id}", TYPE_MEAL_TEMPLATE, null, index, gson.toJson(template))
+        }
+        runRoom { planDao.replaceType(TYPE_MEAL_TEMPLATE, rows) }
     }
 
     fun listMealTemplates(): List<MealTemplate> = mealTemplateManager.list()
 
+    fun cacheBackendMealTemplateCatalog(
+        templates: List<MealTemplate>,
+        ranges: List<AppliedTemplateRange>,
+        rangesInitialized: Boolean = true
+    ) {
+        synchronized(LOCK) {
+            saveMealTemplates(templates)
+            val rangesToCache = if (rangesInitialized) ranges else {
+                val templateIds = templates.map { it.id }.toSet()
+                getAppliedMealTemplateRanges().filter { it.templateId in templateIds }
+            }
+            saveAppliedMealTemplateRanges(rangesToCache)
+        }
+    }
+
     fun createMealTemplateFromRange(name: String, startDate: String, endDate: String, allowEmpty: Boolean): Boolean {
         return mealTemplateManager.createFromRange(
             name, startDate, endDate, allowEmpty,
-            itemsForDate = ::getMealsForDate,
+            itemsForDate = { date -> getMealsForDate(date).filterNot { it.isWaterIntakeSummary } },
             copyItem = { it.copy() },
             createTemplate = { cleanName, duration, payload ->
                 MealTemplate(UUID.randomUUID().toString(), cleanName, duration, payload)
@@ -523,13 +481,17 @@ class PlanManager(context: Context) {
     }
 
     private fun getAppliedMealTemplateRanges(): MutableList<AppliedTemplateRange> {
-        val json = prefs.getString(KEY_APPLIED_MEAL_TEMPLATE_RANGES, null) ?: return mutableListOf()
-        val type = object : TypeToken<MutableList<AppliedTemplateRange>>() {}.type
-        return gson.fromJson(json, type) ?: mutableListOf()
+        return runRoom { planDao.getByType(TYPE_MEAL_TEMPLATE_RANGE) }.mapNotNull { row ->
+            runCatching { gson.fromJson(row.payloadJson, AppliedTemplateRange::class.java) }.getOrNull()
+        }.toMutableList()
     }
 
     private fun saveAppliedMealTemplateRanges(ranges: List<AppliedTemplateRange>) {
-        prefs.edit().putString(KEY_APPLIED_MEAL_TEMPLATE_RANGES, gson.toJson(ranges)).apply()
+        val rows = ranges.mapIndexed { index, range ->
+            val key = "${range.templateId}|${range.startDate}|${range.endDate}"
+            PlanRecordEntity("$TYPE_MEAL_TEMPLATE_RANGE|$key", TYPE_MEAL_TEMPLATE_RANGE, range.startDate, index, gson.toJson(range))
+        }
+        runRoom { planDao.replaceType(TYPE_MEAL_TEMPLATE_RANGE, rows) }
     }
 
     fun listAppliedMealTemplateRanges(): List<AppliedTemplateRange> {
@@ -556,7 +518,34 @@ class PlanManager(context: Context) {
         }
     }
 
-    fun applyMealTemplateToRange(templateId: String, startDate: String, endDate: String): TemplateApplyResult {
+    fun getMealTemplateOverlaps(templateId: String, startDate: String, endDate: String): List<Pair<String, Meal>> {
+        val template = listMealTemplates().firstOrNull { it.id == templateId } ?: return emptyList()
+        val start = runCatching { LocalDate.parse(startDate) }.getOrNull() ?: return emptyList()
+        val end = runCatching { LocalDate.parse(endDate) }.getOrNull() ?: return emptyList()
+        return buildList {
+            var date = start
+            var offset = 0
+            while (!date.isAfter(end)) {
+                val incoming = template.mealsByDayOffset[offset % template.durationDays].orEmpty()
+                if (incoming.isEmpty()) {
+                    date = date.plusDays(1)
+                    offset++
+                    continue
+                }
+                getMealsForDate(date.toString()).filterNot { it.isWaterIntakeSummary }
+                    .forEach { add(date.toString() to it) }
+                date = date.plusDays(1)
+                offset++
+            }
+        }
+    }
+
+    fun applyMealTemplateToRange(
+        templateId: String,
+        startDate: String,
+        endDate: String,
+        resolution: MealTemplateConflictResolution = MealTemplateConflictResolution.PROMPT
+    ): TemplateApplyResult {
         return mealTemplateManager.applyToRange(
             templateId, startDate, endDate,
             copyItem = {
@@ -570,11 +559,23 @@ class PlanManager(context: Context) {
                     nutritionRetryStage = if (it.isPendingOvernightRetry) "day" else null,
                     nextNutritionRetryAt = if (it.isPendingOvernightRetry) System.currentTimeMillis() else 0L,
                     nutritionAutoRetriesExhausted = false,
-                    nutritionOvernightWindowStartAt = 0L
+                    nutritionOvernightWindowStartAt = 0L,
+                    isTemplateMeal = true,
+                    calories = null,
+                    nutritionInfo = null,
+                    isPendingOvernightRetry = false,
+                    nutritionErrorCode = null
                 )
             },
             saveCopiedItemsByDate = { copiedByDate ->
                 val plan = getFullDietPlan()
+                if (resolution == MealTemplateConflictResolution.REPLACE_EXISTING) {
+                    copiedByDate.keys.forEach { date ->
+                        val localWaterSummaries = plan.dailyMeals[date].orEmpty().filter { it.isWaterIntakeSummary }
+                        if (localWaterSummaries.isEmpty()) plan.dailyMeals.remove(date)
+                        else plan.dailyMeals[date] = localWaterSummaries.toMutableList()
+                    }
+                }
                 copiedByDate.forEach { (date, meals) ->
                     plan.dailyMeals.getOrPut(date) { mutableListOf() }.addAll(meals)
                 }
@@ -584,8 +585,8 @@ class PlanManager(context: Context) {
                 val plan = getFullDietPlan()
                 var failureReason: String? = null
                 for ((date, copiedMeals) in copiedByDate) {
-                    val existingMeals = plan.dailyMeals[date].orEmpty()
-                        .filterNot { it.isWaterIntakeSummary }
+                    val existingMeals = if (resolution == MealTemplateConflictResolution.REPLACE_EXISTING) emptyList()
+                    else plan.dailyMeals[date].orEmpty().filterNot { it.isWaterIntakeSummary }
                     val categories = (existingMeals + copiedMeals.filterNot { it.isWaterIntakeSummary })
                         .groupingBy { it.mealType.lowercase(Locale.US).trim() }
                         .eachCount()
@@ -599,19 +600,37 @@ class PlanManager(context: Context) {
                     }
                 }
                 failureReason
-            }
+            },
+            transformCopiedItems = { copiedByDate ->
+                if (resolution != MealTemplateConflictResolution.KEEP_EXISTING) copiedByDate
+                else copiedByDate.mapValues { (date, incoming) ->
+                    val existingCounts = getMealsForDate(date).filterNot { it.isWaterIntakeSummary }
+                        .groupingBy { it.mealType.lowercase(Locale.US).trim() }.eachCount().toMutableMap()
+                    incoming.filter { meal ->
+                        val category = meal.mealType.lowercase(Locale.US).trim()
+                        val used = existingCounts[category] ?: 0
+                        if (used >= MAX_MEALS_PER_CATEGORY_PER_DAY) false
+                        else { existingCounts[category] = used + 1; true }
+                    }
+                }
+            },
+            resolveRangeConflicts = resolution != MealTemplateConflictResolution.PROMPT,
+            replaceConflictingRangeMarkers = resolution == MealTemplateConflictResolution.REPLACE_EXISTING
         )
     }
 
     // --- Calendar-Based Workout Plan Management ---
 
     private fun getFullWorkoutPlan(): WorkoutPlan {
-        val json = prefs.getString(KEY_WORKOUT_CALENDAR, null)
-        return if (json != null) {
-            val type = object : TypeToken<WorkoutPlan>() {}.type
-            gson.fromJson(json, type) ?: WorkoutPlan()
-        } else {
-            WorkoutPlan()
+        synchronized(LOCK) {
+            PlanCache.workout?.let { return it }
+            val plan = WorkoutPlan()
+            runRoom { planDao.getByType(TYPE_WORKOUT) }.forEach { row ->
+                val exercise = runCatching { gson.fromJson(row.payloadJson, Exercise::class.java) }.getOrNull() ?: return@forEach
+                plan.dailyExercises.getOrPut(row.recordDate ?: return@forEach) { mutableListOf() }.add(exercise)
+            }
+            PlanCache.workout = plan
+            return plan
         }
     }
 
@@ -622,7 +641,15 @@ class PlanManager(context: Context) {
     }
 
     private fun saveFullWorkoutPlan(plan: WorkoutPlan) {
-        prefs.edit().putString(KEY_WORKOUT_CALENDAR, gson.toJson(plan)).apply()
+        synchronized(LOCK) {
+            PlanCache.workout = plan
+            val rows = plan.dailyExercises.flatMap { (date, exercises) ->
+                exercises.mapIndexed { index, exercise ->
+                    PlanRecordEntity("$TYPE_WORKOUT|$date|${exercise.id}", TYPE_WORKOUT, date, index, gson.toJson(exercise))
+                }
+            }
+            runRoom { planDao.replaceType(TYPE_WORKOUT, rows) }
+        }
     }
 
     fun saveExerciseForDate(date: String, ex: Exercise) {
@@ -651,13 +678,16 @@ class PlanManager(context: Context) {
     }
 
     private fun getWorkoutTemplates(): MutableList<WorkoutTemplate> {
-        val json = prefs.getString(KEY_WORKOUT_TEMPLATES, null) ?: return mutableListOf()
-        val type = object : TypeToken<MutableList<WorkoutTemplate>>() {}.type
-        return gson.fromJson(json, type) ?: mutableListOf()
+        return runRoom { planDao.getByType(TYPE_WORKOUT_TEMPLATE) }.mapNotNull { row ->
+            runCatching { gson.fromJson(row.payloadJson, WorkoutTemplate::class.java) }.getOrNull()
+        }.toMutableList()
     }
 
     private fun saveWorkoutTemplates(templates: List<WorkoutTemplate>) {
-        prefs.edit().putString(KEY_WORKOUT_TEMPLATES, gson.toJson(templates)).apply()
+        val rows = templates.mapIndexed { index, template ->
+            PlanRecordEntity("$TYPE_WORKOUT_TEMPLATE|${template.id}", TYPE_WORKOUT_TEMPLATE, null, index, gson.toJson(template))
+        }
+        runRoom { planDao.replaceType(TYPE_WORKOUT_TEMPLATE, rows) }
     }
 
     fun listWorkoutTemplates(): List<WorkoutTemplate> = workoutTemplateManager.list()
@@ -682,13 +712,17 @@ class PlanManager(context: Context) {
     }
 
     private fun getAppliedWorkoutTemplateRanges(): MutableList<AppliedTemplateRange> {
-        val json = prefs.getString(KEY_APPLIED_WORKOUT_TEMPLATE_RANGES, null) ?: return mutableListOf()
-        val type = object : TypeToken<MutableList<AppliedTemplateRange>>() {}.type
-        return gson.fromJson(json, type) ?: mutableListOf()
+        return runRoom { planDao.getByType(TYPE_WORKOUT_TEMPLATE_RANGE) }.mapNotNull { row ->
+            runCatching { gson.fromJson(row.payloadJson, AppliedTemplateRange::class.java) }.getOrNull()
+        }.toMutableList()
     }
 
     private fun saveAppliedWorkoutTemplateRanges(ranges: List<AppliedTemplateRange>) {
-        prefs.edit().putString(KEY_APPLIED_WORKOUT_TEMPLATE_RANGES, gson.toJson(ranges)).apply()
+        val rows = ranges.mapIndexed { index, range ->
+            val key = "${range.templateId}|${range.startDate}|${range.endDate}"
+            PlanRecordEntity("$TYPE_WORKOUT_TEMPLATE_RANGE|$key", TYPE_WORKOUT_TEMPLATE_RANGE, range.startDate, index, gson.toJson(range))
+        }
+        runRoom { planDao.replaceType(TYPE_WORKOUT_TEMPLATE_RANGE, rows) }
     }
 
     fun listAppliedWorkoutTemplateRanges(): List<AppliedTemplateRange> {
@@ -779,6 +813,85 @@ class PlanManager(context: Context) {
         ))
     }
 
+
+    private fun migrateLegacyPlansToRoom() {
+        if (prefs.getBoolean(KEY_ROOM_PLAN_MIGRATED, false)) return
+        synchronized(LOCK) {
+            if (prefs.getBoolean(KEY_ROOM_PLAN_MIGRATED, false)) return
+            val storedTypes = runRoom { planDao.getAll() }.map { it.recordType }.toSet()
+            val rows = mutableListOf<PlanRecordEntity>()
+            if (TYPE_MEAL !in storedTypes) {
+                val json = prefs.getString(KEY_DIET_CALENDAR, null)
+                val legacy = runCatching {
+                    if (json.isNullOrBlank()) DietPlan() else gson.fromJson(json, DietPlan::class.java) ?: DietPlan()
+                }.getOrDefault(DietPlan())
+                legacy.dailyMeals.forEach { (date, meals) -> meals.forEachIndexed { index, meal ->
+                    rows += PlanRecordEntity("$TYPE_MEAL|$date|${meal.id}", TYPE_MEAL, date, index, gson.toJson(meal))
+                } }
+            }
+            val draftJson = prefs.getString("unsynced_meal_drafts", null)
+            if (!draftJson.isNullOrBlank()) {
+                val draftType = object : TypeToken<Map<String, List<Meal>>>() {}.type
+                val drafts = runCatching { gson.fromJson<Map<String, List<Meal>>>(draftJson, draftType).orEmpty() }.getOrDefault(emptyMap())
+                drafts.forEach { (date, meals) -> meals.forEachIndexed { index, meal ->
+                    val recordKey = "$TYPE_MEAL|$date|${meal.id}"
+                    rows += PlanRecordEntity(recordKey, TYPE_MEAL, date, 10_000 + index, gson.toJson(meal))
+                } }
+            }
+            if (TYPE_WORKOUT !in storedTypes) {
+                val json = prefs.getString(KEY_WORKOUT_CALENDAR, null)
+                val legacy = runCatching {
+                    if (json.isNullOrBlank()) WorkoutPlan() else gson.fromJson(json, WorkoutPlan::class.java) ?: WorkoutPlan()
+                }.getOrDefault(WorkoutPlan())
+                legacy.dailyExercises.forEach { (date, exercises) -> exercises.forEachIndexed { index, exercise ->
+                    rows += PlanRecordEntity("$TYPE_WORKOUT|$date|${exercise.id}", TYPE_WORKOUT, date, index, gson.toJson(exercise))
+                } }
+            }
+            if (TYPE_MEAL_TEMPLATE !in storedTypes) {
+                readLegacyList<MealTemplate>(KEY_MEAL_TEMPLATES).forEachIndexed { index, template ->
+                    rows += PlanRecordEntity("$TYPE_MEAL_TEMPLATE|${template.id}", TYPE_MEAL_TEMPLATE, null, index, gson.toJson(template))
+                }
+            }
+            if (TYPE_WORKOUT_TEMPLATE !in storedTypes) {
+                readLegacyList<WorkoutTemplate>(KEY_WORKOUT_TEMPLATES).forEachIndexed { index, template ->
+                    rows += PlanRecordEntity("$TYPE_WORKOUT_TEMPLATE|${template.id}", TYPE_WORKOUT_TEMPLATE, null, index, gson.toJson(template))
+                }
+            }
+            if (TYPE_MEAL_TEMPLATE_RANGE !in storedTypes) {
+                readLegacyList<AppliedTemplateRange>(KEY_APPLIED_MEAL_TEMPLATE_RANGES).forEachIndexed { index, range ->
+                    val key = "$TYPE_MEAL_TEMPLATE_RANGE|${range.templateId}|${range.startDate}|${range.endDate}"
+                    rows += PlanRecordEntity(key, TYPE_MEAL_TEMPLATE_RANGE, range.startDate, index, gson.toJson(range))
+                }
+            }
+            if (TYPE_WORKOUT_TEMPLATE_RANGE !in storedTypes) {
+                readLegacyList<AppliedTemplateRange>(KEY_APPLIED_WORKOUT_TEMPLATE_RANGES).forEachIndexed { index, range ->
+                    val key = "$TYPE_WORKOUT_TEMPLATE_RANGE|${range.templateId}|${range.startDate}|${range.endDate}"
+                    rows += PlanRecordEntity(key, TYPE_WORKOUT_TEMPLATE_RANGE, range.startDate, index, gson.toJson(range))
+                }
+            }
+            if (rows.isNotEmpty()) runRoom { planDao.upsertAll(rows) }
+            prefs.edit()
+                .remove(KEY_DIET_CALENDAR)
+                .remove(KEY_WORKOUT_CALENDAR)
+                .remove(KEY_MEAL_TEMPLATES)
+                .remove(KEY_WORKOUT_TEMPLATES)
+                .remove(KEY_APPLIED_MEAL_TEMPLATE_RANGES)
+                .remove(KEY_APPLIED_WORKOUT_TEMPLATE_RANGES)
+                .remove("unsynced_meal_drafts")
+                .putBoolean(KEY_ROOM_PLAN_MIGRATED, true)
+                .commit()
+            PlanCache.diet = null
+            PlanCache.workout = null
+        }
+    }
+
+    private inline fun <reified T> readLegacyList(key: String): List<T> {
+        val json = prefs.getString(key, null) ?: return emptyList()
+        val type = object : TypeToken<List<T>>() {}.type
+        return runCatching { gson.fromJson<List<T>>(json, type) ?: emptyList() }.getOrDefault(emptyList())
+    }
+
+    private fun <T> runRoom(block: suspend () -> T): T = runBlocking(Dispatchers.IO) { block() }
 
     private fun parseDate(date: String): Calendar {
         val parsed = dateFormatter.parse(date) ?: Date()

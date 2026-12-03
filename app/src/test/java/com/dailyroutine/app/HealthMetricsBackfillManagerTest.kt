@@ -58,7 +58,6 @@ class HealthMetricsBackfillManagerTest {
             .putBoolean("hist_steps_synced_$date", true)
             .putFloat("hist_sleep_$date", 7.25f)
             .putFloat("hist_cals_$date", 2140.5f)
-            .putFloat("hist_heart_pts_$date", 19.5f)
             .putString("hist_dist_$date", "6.17 km")
             .putString("weight_history_data", Gson().toJson(mapOf(date to 72.8)))
             .commit()
@@ -77,7 +76,6 @@ class HealthMetricsBackfillManagerTest {
         assertTrue(metric?.stepsSynced == true)
         assertEquals(7.25, metric?.sleepHours ?: 0.0, 0.001)
         assertEquals(2140.5, metric?.totalCalories ?: 0.0, 0.001)
-        assertNull(metric?.heartPoints)
         assertEquals(6.17, metric?.distanceKm ?: 0.0, 0.001)
         assertEquals(72.8, metric?.weightKg ?: 0.0, 0.001)
     }

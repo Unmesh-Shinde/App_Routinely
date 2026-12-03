@@ -1,72 +1,47 @@
 package com.dailyroutine.app
 
 import android.content.Context
+import kotlin.math.roundToInt
 
 object WellnessScoreManager {
 
     private const val PREFS_NAME = "wellness_score_history_pref"
     private const val KEY_SCORE_PREFIX = "score_"
 
-    fun calculateDailyScore(
+    data class DailyHabitScore(val score: Int?, val trackedFactors: Int, val totalFactors: Int = 4)
+
+    fun calculateDailyHabitScore(
         context: Context,
         steps: Int,
+        stepsAvailable: Boolean,
         sleepHours: Double,
+        sleepAvailable: Boolean,
         workoutDone: Int,
         workoutTotal: Int,
         nutritionDone: Int,
         nutritionTotal: Int
-    ): Int {
-        val healthDataManager = HealthDataManager(context)
-        val stepGoal = healthDataManager.getDailyStepGoal()
-        val sleepGoal = 8.0 // Fixed 8-hour target
-
-        // Fetch User's weightage preferences
-        val prefSleepWeight = UserPreferencesStore.getSleepWeight(context).toDouble()
-        val prefWorkoutWeight = UserPreferencesStore.getWorkoutWeight(context).toDouble()
-        val prefNutritionWeight = UserPreferencesStore.getNutritionWeight(context).toDouble()
-        val prefStepsWeight = UserPreferencesStore.getStepsWeight(context).toDouble()
-
-        val activeFactors = mutableListOf<Triple<Double, Double, Double>>() // (ActualScoreContribution, MaxPossibleScore, Weight)
-
-        // 1. Sleep Component: Check if logged
-        // If sleep is 0.0, we assume not logged (since 0.0 sleep is extremely unlikely for a living human)
-        if (sleepHours > 0.0) {
-            val progress = (sleepHours / sleepGoal).coerceAtMost(1.0)
-            activeFactors.add(Triple(progress * prefSleepWeight, prefSleepWeight, prefSleepWeight))
+    ): DailyHabitScore {
+        val hdm = HealthDataManager(context)
+        val stepGoal = hdm.getDailyStepGoal().takeIf { it > 0 } ?: 10_000
+        val weights = listOf(
+            UserPreferencesStore.getSleepWeight(context).coerceAtLeast(0).toDouble(),
+            UserPreferencesStore.getWorkoutWeight(context).coerceAtLeast(0).toDouble(),
+            UserPreferencesStore.getNutritionWeight(context).coerceAtLeast(0).toDouble(),
+            UserPreferencesStore.getStepsWeight(context).coerceAtLeast(0).toDouble()
+        )
+        val progress = listOf(
+            if (sleepAvailable && sleepHours.isFinite() && sleepHours >= 0.0) (sleepHours / 8.0).coerceIn(0.0, 1.0) else null,
+            workoutTotal.takeIf { it > 0 }?.let { (workoutDone.coerceIn(0, it).toDouble() / it) },
+            nutritionTotal.takeIf { it > 0 }?.let { (nutritionDone.coerceIn(0, it).toDouble() / it) },
+            if (stepsAvailable) (steps.coerceAtLeast(0).toDouble() / stepGoal).coerceIn(0.0, 1.0) else null
+        )
+        val trackedCount = progress.count { it != null }
+        val active = progress.mapIndexedNotNull { index, value ->
+            if (value != null && weights[index] > 0.0) value to weights[index] else null
         }
-
-        // 2. Workout Component: Check if items are planned
-        if (workoutTotal > 0) {
-            val progress = (workoutDone.toDouble() / workoutTotal).coerceAtMost(1.0)
-            activeFactors.add(Triple(progress * prefWorkoutWeight, prefWorkoutWeight, prefWorkoutWeight))
-        }
-
-        // 3. Nutrition Component: Check if items are planned
-        if (nutritionTotal > 0) {
-            val progress = (nutritionDone.toDouble() / nutritionTotal).coerceAtMost(1.0)
-            activeFactors.add(Triple(progress * prefNutritionWeight, prefNutritionWeight, prefNutritionWeight))
-        }
-
-        // 4. Steps Component: Check if steps are > 0 (logged/tracked)
-        if (steps > 0) {
-            val progress = (steps.toDouble() / stepGoal).coerceAtMost(1.0)
-            activeFactors.add(Triple(progress * prefStepsWeight, prefStepsWeight, prefStepsWeight))
-        }
-
-        // If no data is logged at all, return 0
-        if (activeFactors.isEmpty()) {
-            android.util.Log.d("WellnessScore", "No active factors found")
-            return 0
-        }
-
-        val totalActual = activeFactors.sumOf { it.first }
-        val totalPossibleWeight = activeFactors.sumOf { it.third }
-
-        // Rescale to 10
-        val finalScore = (totalActual / totalPossibleWeight) * 10.0
-        android.util.Log.d("WellnessScore", "Steps: $steps | Weight: $prefStepsWeight | Possible: $totalPossibleWeight | Actual: $totalActual | Final: $finalScore")
-
-        return Math.round(finalScore).toInt().coerceIn(0, 10)
+        if (active.isEmpty()) return DailyHabitScore(null, trackedCount)
+        val weightedProgress = active.sumOf { it.first * it.second } / active.sumOf { it.second }
+        return DailyHabitScore((weightedProgress * 10.0).roundToInt().coerceIn(0, 10), trackedCount)
     }
 
     fun saveDailyScore(context: Context, date: String, score: Int) {
@@ -74,6 +49,10 @@ object WellnessScoreManager {
             .edit()
             .putInt(KEY_SCORE_PREFIX + date, score.coerceIn(0, 10))
             .apply()
+    }
+
+    fun clearDailyScore(context: Context, date: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_SCORE_PREFIX + date).apply()
     }
 
     fun getSavedDailyScore(context: Context, date: String): Int? {

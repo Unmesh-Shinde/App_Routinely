@@ -36,6 +36,7 @@ import kotlin.math.round
 class DietPlanActivity : AppCompatActivity() {
 
     private lateinit var planManager: PlanManager
+    private val mealPlanRepository by lazy { MealPlanRepository(planManager) }
     private lateinit var adapter: MealAdapter
     private val calendar = Calendar.getInstance()
     private val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -110,11 +111,12 @@ class DietPlanActivity : AppCompatActivity() {
 
     private fun showUnifiedMealDeleteGuidanceDialog(
         meal: Meal,
+        mealDate: String,
         onEditChosen: () -> Unit,
         onDeleteConfirmed: () -> Unit
     ) {
         val statusMessage = "Are you sure you want to delete '${meal.name}'?"
-        val explanation = "Tip: Each meal can be updated up to 2 times to adjust its name, category, or details without deleting it. Deleting a meal grants 1 replacement AI calculation for ${meal.mealType} today."
+        val explanation = "Each meal can be edited up to 2 times. Deleting does not use an AI estimate and does not restore any allowance. If the replacement estimate allowance for ${meal.mealType} on $mealDate is still unused, you can use it for a replacement meal on that date."
         val nextSteps = "Would you like to edit this meal instead, or proceed with deletion?"
 
         val fullMessage = "$statusMessage\n\n$explanation\n\n$nextSteps"
@@ -125,49 +127,6 @@ class DietPlanActivity : AppCompatActivity() {
             .setNeutralButton("Edit Meal") { _, _ -> onEditChosen() }
             .setPositiveButton("Delete") { _, _ -> onDeleteConfirmed() }
             .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun checkStreakRewards() {
-        val todayStr = dateFormatter.format(Date())
-        lifecycleScope.launch(Dispatchers.IO) {
-            planManager.evaluateStreaks(todayStr)
-            val pendingPopup = planManager.consumePendingStreakPopup()
-            if (pendingPopup != null) {
-                withContext(Dispatchers.Main) {
-                    showPersistentStreakRewardDialog(pendingPopup)
-                }
-            }
-        }
-    }
-
-    private fun showPersistentStreakRewardDialog(type: String) {
-        val (title, status, rewardText) = when (type) {
-            "edit" -> Triple(
-                "Streak Reward: Extra Edit Unlocked!",
-                "Great discipline! You logged a primary meal and made no edits on 3 consecutive days.",
-                "You have unlocked +1 bonus edit per meal (3 edits total per meal) for 3 calendar days, starting today. Any unused bonus expires after the third day."
-            )
-            "delete" -> Triple(
-                "Streak Reward: Replacement Bonus Unlocked!",
-                "Excellent planning! You logged a primary meal and deleted no meals on 3 consecutive days.",
-                "You have unlocked +1 extra delete-and-replace AI credit per category for 3 calendar days, starting today. Any unused bonus expires after the third day."
-            )
-            else -> Triple(
-                "Streak Reward: Dual Bonus Unlocked!",
-                "Outstanding discipline! You logged a primary meal and made no edits or deletions on 3 consecutive days.",
-                "You have unlocked +1 bonus edit per meal and +1 extra delete-and-replace credit per category for 3 calendar days, starting today. Any unused bonuses expire after the third day."
-            )
-        }
-
-        val explanation = "Limits exist to ensure optimal AI performance and preserve server resources for all users."
-        val fullMessage = "$status\n\n$explanation\n\n$rewardText"
-
-        MaterialAlertDialogBuilder(this)
-            .setTitle(title)
-            .setMessage(fullMessage)
-            .setPositiveButton("Understood", null)
-            .setCancelable(false)
             .show()
     }
 
@@ -275,10 +234,10 @@ class DietPlanActivity : AppCompatActivity() {
 
         val tvSummary = TextView(this).apply {
             text = "• Meal plan: Max $MAX_MEALS_PER_CATEGORY_PER_DAY active meals per category and date. This controls saved plan entries.\n" +
-                   "• AI usage: Separate request allowances control Gemini calls (2 user-initiated calls/category/day; up to 8 automatic retry calls/category/day). Memory cache is 0 cost.\n" +
-                   "• Edits: Max 2 updates to Title/Details/Category per meal. Time/reminder edits are unlimited.\n" +
-                   "• Automatic retries: after 30 minutes, then 45 minutes, then 1 hour; overnight retry windows are 12 AM, 2 AM, 6 AM, and 8 AM.\n" +
-                   "• 3-Day Streaks: Logging primary meals 3 days in a row unlocks bonus edits & replacement credits."
+                   "• AI usage: Up to 9 permanent fresh-estimate requests per category/date: 2 initial meals, 1 replacement, and 6 edits (2 each for up to 3 meal entries). Editing uses that meal's date; allowances never transfer or expire. Cache hits use no AI request.\n" +
+                   "• Edits: Max 2 updates to Title/Details/Category (or fresh estimate requests) per meal. Time/reminder edits are unlimited.\n" +
+                   "• Deletes: Deleting a meal uses no AI request and does not restore any allowance.\n" +
+                   "• Automatic retries: Separate from manual requests (up to 8 retries per category/date) and keyed to that meal's date; after 30 minutes, then 45 minutes, then 1 hour, with overnight retry windows at 12 AM, 2 AM, 6 AM, and 8 AM."
             textSize = 13.5f
             setLineSpacing(4f, 1.15f)
             setTextColor(ContextCompat.getColor(this@DietPlanActivity, R.color.textSecondary))
@@ -286,7 +245,7 @@ class DietPlanActivity : AppCompatActivity() {
         layout.addView(tvSummary)
 
         val btnFullGuide = com.google.android.material.button.MaterialButton(this, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
-            text = "Read Complete Guide in Profile >"
+            text = "Read Complete Fair Use Policy >"
             textSize = 13.5f
             setTextColor(ContextCompat.getColor(this@DietPlanActivity, R.color.primary))
             setPadding(0, 16, 0, 16)
@@ -351,22 +310,42 @@ class DietPlanActivity : AppCompatActivity() {
     private fun deleteSelectedMeals() {
         val dateStr = dateFormatter.format(calendar.time)
         val selectedIds = adapter.getSelectedIds()
-        val meals = planManager.getMealsForDate(dateStr).filter { selectedIds.contains(it.id) }
+        val selectedMeals = planManager.getMealsForDate(dateStr).filter { selectedIds.contains(it.id) }
+        val today = java.time.LocalDate.now().toString()
+        val blockedTemplateMeals = selectedMeals.filter { planManager.isFutureTemplateMeal(it, dateStr, today) }
+        val meals = selectedMeals.filterNot { it in blockedTemplateMeals }
+        if (blockedTemplateMeals.isNotEmpty()) {
+            Toast.makeText(this, "Future template meals cannot be deleted before their scheduled date.", Toast.LENGTH_LONG).show()
+        }
         val firstMeal = meals.firstOrNull() ?: return
 
         showUnifiedMealDeleteGuidanceDialog(
             meal = firstMeal,
+            mealDate = dateStr,
             onEditChosen = {
                 adapter.clearSelection()
                 showEditMealDialog(firstMeal)
             },
             onDeleteConfirmed = {
-                meals.forEach { meal ->
-                    planManager.deleteMealForDate(dateStr, meal)
+                lifecycleScope.launch {
+                    for (meal in meals) {
+                        when (val result = mealPlanRepository.deleteMeal(dateStr, meal)) {
+                            MealPlanResult.Saved -> Unit
+                            is MealPlanResult.Failed -> {
+                                AlertDialog.Builder(this@DietPlanActivity)
+                                    .setTitle("Meal deletion not saved")
+                                    .setMessage(result.message)
+                                    .setPositiveButton("OK", null)
+                                    .show()
+                                return@launch
+                            }
+                            is MealPlanResult.Loaded -> return@launch
+                        }
+                    }
+                    rescheduleNutritionRetries()
+                    adapter.clearSelection()
+                    refreshMeals()
                 }
-                rescheduleNutritionRetries()
-                adapter.clearSelection()
-                refreshMeals()
             }
         )
     }
@@ -392,7 +371,7 @@ class DietPlanActivity : AppCompatActivity() {
         setupRecyclerView()
         setupDatePickers()
         refreshMeals()
-        checkStreakRewards()
+        loadMealDayFromLocal(dateFormatter.format(calendar.time))
         checkFirstTimeNutritionGuide()
 
         findViewById<FloatingActionButton>(R.id.fabAddMeal).setOnClickListener {
@@ -426,6 +405,7 @@ class DietPlanActivity : AppCompatActivity() {
         val updateDateText = {
             tvSelectedDate.text = displayFormatter.format(calendar.time)
             refreshMeals()
+            loadMealDayFromLocal(dateFormatter.format(calendar.time))
             updateDaysStrip()
         }
 
@@ -457,6 +437,7 @@ class DietPlanActivity : AppCompatActivity() {
                 calendar.time = dateFormatter.parse(dateStr) ?: Date()
                 findViewById<TextView>(R.id.tvSelectedDate).text = displayFormatter.format(calendar.time)
                 refreshMeals()
+                loadMealDayFromLocal(dateStr)
                 updateDaysStrip()
             }
         )
@@ -516,6 +497,7 @@ class DietPlanActivity : AppCompatActivity() {
     private fun showCreateTemplateDialog() {
         pickDateRange { startDate, endDate ->
             promptTemplateName("Create Meal Template", "My Meal Plan") { name ->
+                val existingIds = planManager.listMealTemplates().map { it.id }.toSet()
                 val ok = planManager.createMealTemplateFromRange(
                     name = name,
                     startDate = startDate,
@@ -523,7 +505,21 @@ class DietPlanActivity : AppCompatActivity() {
                     allowEmpty = false
                 )
                 if (ok) {
-                    Toast.makeText(this, "Template saved for $startDate to $endDate", Toast.LENGTH_SHORT).show()
+                    val created = planManager.listMealTemplates().firstOrNull { it.id !in existingIds }
+                    if (created == null) return@promptTemplateName
+                    lifecycleScope.launch {
+                        when (val result = mealPlanRepository.saveTemplate(created)) {
+                            MealPlanResult.Saved -> Toast.makeText(this@DietPlanActivity, "Template saved for $startDate to $endDate", Toast.LENGTH_SHORT).show()
+                            is MealPlanResult.Failed -> {
+                                planManager.deleteMealTemplate(created.id)
+                                AlertDialog.Builder(this@DietPlanActivity)
+                                    .setTitle("Template not saved")
+                                    .setMessage("Connect to the internet to save this template. It was not added to your account.\n\n${result.message}")
+                                    .setPositiveButton("OK", null).show()
+                            }
+                            is MealPlanResult.Loaded -> Unit
+                        }
+                    }
                 } else {
                     Toast.makeText(this, "No meals found in selected date range", Toast.LENGTH_LONG).show()
                 }
@@ -569,38 +565,65 @@ class DietPlanActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun applyMealTemplateToRange(template: MealTemplate, startDate: String, endDate: String, selectedDays: Int) {
-        val result = planManager.applyMealTemplateToRange(template.id, startDate, endDate)
-        if (result.applied) {
-            Toast.makeText(this, "Template applied for $startDate to $endDate", Toast.LENGTH_LONG).show()
-            rescheduleNutritionRetries()
-            refreshMeals()
-        } else if (result.conflictRange != null) {
-            showMealTemplateOverlapDialog(template, result.conflictRange, selectedDays)
-        } else if (!result.failureReason.isNullOrBlank()) {
-            AlertDialog.Builder(this)
-                .setTitle("Cannot apply template")
-                .setMessage(result.failureReason)
-                .setPositiveButton("OK", null)
-                .show()
-        } else {
-            Toast.makeText(this, "Unable to apply template", Toast.LENGTH_SHORT).show()
+    private fun applyMealTemplateToRange(
+        template: MealTemplate,
+        startDate: String,
+        endDate: String,
+        selectedDays: Int,
+        resolution: MealTemplateConflictResolution = MealTemplateConflictResolution.PROMPT
+    ) {
+        if (resolution == MealTemplateConflictResolution.PROMPT) {
+            val existing = planManager.getMealTemplateOverlaps(template.id, startDate, endDate)
+            if (existing.isNotEmpty()) {
+                showMealEntryConflictDialog(template, startDate, endDate, selectedDays)
+                return
+            }
+        }
+        val dates = (0 until selectedDays).map { index -> java.time.LocalDate.parse(startDate).plusDays(index.toLong()).toString() }
+        lifecycleScope.launch {
+            when (val save = mealPlanRepository.applyTemplate(template, dates, resolution, emptyMap())) {
+                MealPlanResult.Saved -> {
+                    Toast.makeText(this@DietPlanActivity, "Template applied for $startDate to $endDate", Toast.LENGTH_LONG).show()
+                    rescheduleNutritionRetries()
+                    refreshMeals()
+                    updateDaysStrip()
+                }
+                is MealPlanResult.Failed -> AlertDialog.Builder(this@DietPlanActivity)
+                    .setTitle("Template was not applied")
+                    .setMessage(save.message)
+                    .setPositiveButton("OK", null)
+                    .show()
+                is MealPlanResult.Loaded -> Unit
+            }
         }
     }
 
-    private fun showMealTemplateOverlapDialog(template: MealTemplate, conflict: AppliedTemplateRange, selectedDays: Int) {
+    private fun showMealEntryConflictDialog(
+        template: MealTemplate,
+        startDate: String,
+        endDate: String,
+        selectedDays: Int,
+        appliedRangeConflict: AppliedTemplateRange? = null
+    ) {
+        val conflicts = planManager.getMealTemplateOverlaps(template.id, startDate, endDate)
+        val mealDetails = conflicts.joinToString("\n") { (date, meal) ->
+            val day = runCatching { java.time.LocalDate.parse(date).dayOfWeek.name.lowercase().replaceFirstChar { it.uppercase() } }.getOrDefault("Day")
+            "• ${meal.name} — $day, $date"
+        }
+        val rangeDetails = appliedRangeConflict?.let {
+            "• Applied '${it.templateName}' — ${it.startDate} through ${it.endDate}"
+        }
+        val details = listOfNotNull(rangeDetails, mealDetails.takeIf { it.isNotBlank() })
+            .joinToString("\n").ifBlank { "• An applied template range overlaps these dates." }
         AlertDialog.Builder(this)
-            .setTitle("Template overlap detected")
-            .setMessage(
-                "'${conflict.templateName}' is already applied from ${conflict.startDate} to ${conflict.endDate}.\n\n" +
-                    "Start '${template.name}' after ${conflict.endDate}, or review applied meal plans first."
-            )
-            .setPositiveButton("Start after conflict") { _, _ ->
-                val startDate = PlannerTemplateDateUtils.addDaysToDate(conflict.endDate, 1)
-                val endDate = PlannerTemplateDateUtils.addDaysToDate(startDate, selectedDays - 1)
-                confirmMealTemplateApply(template, startDate, endDate, selectedDays)
+            .setTitle("Existing meals or templates overlap")
+            .setMessage("$details\n\nChoose how to apply '${template.name}'. Replacing removes all existing meals in the selected date range. Keeping existing meals adds template meals where category space remains (maximum two per category per day).")
+            .setPositiveButton("Replace existing meals") { _, _ ->
+                applyMealTemplateToRange(template, startDate, endDate, selectedDays, MealTemplateConflictResolution.REPLACE_EXISTING)
             }
-            .setNeutralButton("View applied plans") { _, _ -> showAppliedMealPlansDialog() }
+            .setNeutralButton("Keep and add remaining") { _, _ ->
+                applyMealTemplateToRange(template, startDate, endDate, selectedDays, MealTemplateConflictResolution.KEEP_EXISTING)
+            }
             .setNegativeButton("Cancel", null)
             .show()
     }
@@ -640,8 +663,23 @@ class DietPlanActivity : AppCompatActivity() {
                 TemplateDialogAction("Rename template", "Change only the template name; meal contents stay unchanged.") {
                     promptTemplateName("Rename Meal Template", template.name) { newName ->
                         if (planManager.renameMealTemplate(template.id, newName)) {
-                            Toast.makeText(this, "Template renamed", Toast.LENGTH_SHORT).show()
-                            updateDaysStrip()
+                            val renamed = planManager.listMealTemplates().firstOrNull { it.id == template.id } ?: return@promptTemplateName
+                            lifecycleScope.launch {
+                                when (val result = mealPlanRepository.saveTemplate(renamed)) {
+                                    MealPlanResult.Saved -> {
+                                        Toast.makeText(this@DietPlanActivity, "Template renamed", Toast.LENGTH_SHORT).show()
+                                        updateDaysStrip()
+                                    }
+                                    is MealPlanResult.Failed -> {
+                                        planManager.renameMealTemplate(template.id, template.name)
+                                        AlertDialog.Builder(this@DietPlanActivity)
+                                            .setTitle("Template rename not saved")
+                                            .setMessage("Connect to the internet to rename this template. The saved template name was restored.\n\n${result.message}")
+                                            .setPositiveButton("OK", null).show()
+                                    }
+                                    is MealPlanResult.Loaded -> Unit
+                                }
+                            }
                         } else {
                             Toast.makeText(this, "Unable to rename template", Toast.LENGTH_SHORT).show()
                         }
@@ -688,9 +726,20 @@ class DietPlanActivity : AppCompatActivity() {
                     "This removes the saved template and its applied calendar markers. Existing copied meals will remain on the calendar."
             )
             .setPositiveButton("Delete") { _, _ ->
-                planManager.deleteMealTemplate(template.id)
-                Toast.makeText(this, "Template deleted", Toast.LENGTH_SHORT).show()
-                updateDaysStrip()
+                lifecycleScope.launch {
+                    when (val result = mealPlanRepository.deleteTemplate(template.id)) {
+                        MealPlanResult.Saved -> {
+                            planManager.deleteMealTemplate(template.id)
+                            Toast.makeText(this@DietPlanActivity, "Template deleted", Toast.LENGTH_SHORT).show()
+                            updateDaysStrip()
+                        }
+                        is MealPlanResult.Failed -> AlertDialog.Builder(this@DietPlanActivity)
+                            .setTitle("Template deletion not saved")
+                            .setMessage("Connect to the internet to delete this template. It remains in your account.\n\n${result.message}")
+                            .setPositiveButton("OK", null).show()
+                        is MealPlanResult.Loaded -> Unit
+                    }
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -711,12 +760,19 @@ class DietPlanActivity : AppCompatActivity() {
             range = range,
             onViewDetails = { showAppliedMealRangeDetails(range) },
             onRemoveMarker = {
-                val removed = planManager.removeAppliedMealTemplateRange(range.startDate, range.endDate)
-                if (removed) {
-                    Toast.makeText(this, "Applied meal marker removed", Toast.LENGTH_SHORT).show()
-                    updateDaysStrip()
-                } else {
-                    Toast.makeText(this, "Unable to remove applied marker", Toast.LENGTH_SHORT).show()
+                lifecycleScope.launch {
+                    when (val result = mealPlanRepository.removeTemplateRange(range)) {
+                        MealPlanResult.Saved -> {
+                            planManager.removeAppliedMealTemplateRange(range.startDate, range.endDate)
+                            Toast.makeText(this@DietPlanActivity, "Applied meal marker removed", Toast.LENGTH_SHORT).show()
+                            updateDaysStrip()
+                        }
+                        is MealPlanResult.Failed -> AlertDialog.Builder(this@DietPlanActivity)
+                            .setTitle("Applied marker not removed")
+                            .setMessage("Connect to the internet to remove this marker. Copied meals remain on the calendar.\n\n${result.message}")
+                            .setPositiveButton("OK", null).show()
+                        is MealPlanResult.Loaded -> Unit
+                    }
                 }
             }
         )
@@ -855,8 +911,60 @@ class DietPlanActivity : AppCompatActivity() {
         updateDaysStrip()
     }
 
+    private fun loadMealDayFromLocal(date: String) {
+        lifecycleScope.launch {
+            when (val result = mealPlanRepository.loadDay(date)) {
+                is MealPlanResult.Loaded -> if (date == dateFormatter.format(calendar.time)) refreshMeals()
+                is MealPlanResult.Failed -> {
+                    Toast.makeText(this@DietPlanActivity, result.message, Toast.LENGTH_LONG).show()
+                }
+                MealPlanResult.Saved -> Unit
+            }
+        }
+    }
+
+    private fun persistMealLocally(
+        date: String,
+        previous: Meal?,
+        updated: Meal,
+        action: String,
+        onSaved: () -> Unit
+    ) {
+        lifecycleScope.launch {
+            val writeResult = if (action == "delete" && previous != null) {
+                mealPlanRepository.deleteMeal(date, previous)
+            } else {
+                mealPlanRepository.saveMeal(date, action, updated)
+            }
+            when (val result = writeResult) {
+                MealPlanResult.Saved -> onSaved()
+                is MealPlanResult.Failed -> {
+                    val detail = when (result.errorCode) {
+                        "meal_add_limit_reached", "meal_category_limit_reached" -> "The allowance for this meal category and date has been used. This change was not saved."
+                        "meal_edit_limit_reached" -> "This meal has reached its two edit allowance. This change was not saved."
+                        else -> result.message
+                    }
+                    AlertDialog.Builder(this@DietPlanActivity)
+                        .setTitle("Meal change not saved")
+                        .setMessage(detail)
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
+                is MealPlanResult.Loaded -> Unit
+            }
+        }
+    }
+
     private fun showEditMealDialog(meal: Meal?) {
         val dateStr = dateFormatter.format(calendar.time)
+        if (meal != null && meal.isTemplateMeal && dateStr > java.time.LocalDate.now().toString()) {
+            AlertDialog.Builder(this)
+                .setTitle("Future template meal")
+                .setMessage("${meal.name} is part of a meal template for $dateStr. Estimates, edits, and deletion are available starting on that date to protect your AI allowance and planned schedule.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
         val v = LayoutInflater.from(this).inflate(R.layout.dialog_edit_meal, null)
         val etName = v.findViewById<EditText>(R.id.etMealName)
         val etDesc = v.findViewById<EditText>(R.id.etMealNotes)
@@ -864,6 +972,7 @@ class DietPlanActivity : AppCompatActivity() {
         val spinner = v.findViewById<Spinner>(R.id.spinnerMealType)
         val tvTime = v.findViewById<TextView>(R.id.tvMealTime)
         val swReminder = v.findViewById<androidx.appcompat.widget.SwitchCompat>(R.id.swMealReminder)
+        val swForceFreshNutrition = v.findViewById<androidx.appcompat.widget.SwitchCompat>(R.id.swForceFreshNutrition)
         val cardMealGuidance = v.findViewById<View>(R.id.cardMealGuidance)
         val tvMealGuidance = v.findViewById<TextView>(R.id.tvMealGuidance)
 
@@ -876,16 +985,18 @@ class DietPlanActivity : AppCompatActivity() {
         DialogInputHelper.hideKeyboardOnDone(etName, etDesc)
 
         val currentEditCount = meal?.editCount ?: 0
-        val maxAllowedEdits = planManager.getBonusAllowedEdits(dateFormatter.format(Date()))
+        val maxAllowedEdits = 2
         val remainingEdits = (maxAllowedEdits - currentEditCount).coerceAtLeast(0)
 
         if (meal != null) {
+            swForceFreshNutrition.visibility = View.VISIBLE
+            swForceFreshNutrition.isEnabled = remainingEdits > 0
             when {
                 remainingEdits > 1 -> {
-                    tvMealGuidance.text = "Edits Remaining: $remainingEdits of $maxAllowedEdits. Updating name, details, or category recalculates AI nutrition info."
+                    tvMealGuidance.text = "Edits Remaining: $remainingEdits of $maxAllowedEdits. Name, details, or category changes check cached nutrition; turn on the fresh estimate option to request a new estimate."
                 }
                 remainingEdits == 1 -> {
-                    tvMealGuidance.text = "Edits Remaining: 1 of $maxAllowedEdits (Final Edit). Changing name or details will use your last allowed edit for this meal."
+                    tvMealGuidance.text = "Edits Remaining: 1 of $maxAllowedEdits (Final Edit). A content change or fresh estimate request will use your last allowed edit for this meal."
                 }
                 else -> {
                     tvMealGuidance.text = "Edits Remaining: 0 of $maxAllowedEdits (Limit Reached). AI fields (Name, Category, Description) are locked. You can still adjust time and reminders."
@@ -946,9 +1057,10 @@ class DietPlanActivity : AppCompatActivity() {
                 }
 
                 val isAiFieldChanged = meal == null || name != meal.name || desc != meal.description || selectedCategory != meal.mealType
-                val operationDate = dateFormatter.format(Date())
+                val forceFresh = swForceFreshNutrition.isChecked
+                val shouldEstimateNutrition = isAiFieldChanged || forceFresh
 
-                if (meal != null && currentEditCount >= maxAllowedEdits && isAiFieldChanged) {
+                if (meal != null && currentEditCount >= maxAllowedEdits && shouldEstimateNutrition) {
                     showUnifiedMealNoticeDialog(
                         title = "Meal Edit Limit Reached",
                         statusMessage = "This meal has reached its limit ($maxAllowedEdits edits) for AI recalculations.",
@@ -958,7 +1070,9 @@ class DietPlanActivity : AppCompatActivity() {
                     return@setOnClickListener
                 }
 
-                if (planManager.isCategoryLimitReached(dateStr, selectedCategory, excludeMealId = meal?.id, maxLimit = 2)) {
+                if ((meal == null || selectedCategory != meal.mealType) &&
+                    planManager.isCategoryLimitReached(dateStr, selectedCategory, excludeMealId = meal?.id, maxLimit = 2)
+                ) {
                     showUnifiedMealNoticeDialog(
                         title = "Category Limit Reached",
                         statusMessage = "Maximum $MAX_MEALS_PER_CATEGORY_PER_DAY meals allowed for $selectedCategory on this date.",
@@ -970,23 +1084,25 @@ class DietPlanActivity : AppCompatActivity() {
 
                 etName.error = null
                 etDesc.error = null
-                dialog.dismiss()
 
-                val nextEditCount = if (meal != null && isAiFieldChanged) currentEditCount + 1 else currentEditCount
+                val nextEditCount = if (meal != null && shouldEstimateNutrition) currentEditCount + 1 else currentEditCount
 
-                if (!isAiFieldChanged && meal != null) {
-                    val updatedMeal = meal.copy(
+                if (!shouldEstimateNutrition) {
+                    val existingMeal = meal ?: return@setOnClickListener
+                    val updatedMeal = existingMeal.copy(
                         hour = h,
                         minute = m,
                         isReminderEnabled = swReminder.isChecked
                     )
-                    planManager.saveMealForDate(dateStr, updatedMeal)
-                    planManager.syncMealReminder(this@DietPlanActivity, updatedMeal, dateStr)
-                    refreshMeals()
+                    persistMealLocally(dateStr, existingMeal, updatedMeal, "edit") {
+                        dialog.dismiss()
+                        planManager.syncMealReminder(this@DietPlanActivity, updatedMeal, dateStr)
+                        refreshMeals()
+                    }
                     return@setOnClickListener
                 }
 
-                val cachedNutrition = CalorieEstimator.getLearnedMealNutrition(this, name, desc)
+                val cachedNutrition = if (forceFresh) null else CalorieEstimator.getLearnedMealNutrition(this, name, desc)
                 if (cachedNutrition != null && cachedNutrition.hasAnyNutrition()) {
                     val newMeal = (meal ?: Meal()).copy(
                         name = name,
@@ -1009,26 +1125,39 @@ class DietPlanActivity : AppCompatActivity() {
                         nutritionOvernightWindowStartAt = 0L,
                         editCount = nextEditCount
                     )
-                    planManager.saveMealForDate(dateStr, newMeal)
-                    if (meal != null) planManager.recordMealEditOccurred(operationDate)
-                    planManager.syncMealReminder(this@DietPlanActivity, newMeal, dateStr)
-                    rescheduleNutritionRetries()
-                    refreshMeals()
+                    persistMealLocally(dateStr, meal, newMeal, if (meal == null) "add" else "edit") {
+                        dialog.dismiss()
+                        planManager.syncMealReminder(this@DietPlanActivity, newMeal, dateStr)
+                        rescheduleNutritionRetries()
+                        refreshMeals()
+                        Toast.makeText(this@DietPlanActivity, "Saved with cached nutrition", Toast.LENGTH_SHORT).show()
+                    }
                     return@setOnClickListener
                 }
 
-                val aiUsageDate = java.time.LocalDate.now().toString()
+                val aiUsageDate = dateStr
+                val requestKind = if (meal != null) "edit" else {
+                    val regularAddsUsed = planManager.getAiOperationCount(aiUsageDate, selectedCategory, "add")
+                    val replacementsUsed = planManager.getAiOperationCount(aiUsageDate, selectedCategory, "replacement")
+                    when {
+                        regularAddsUsed < 2 -> "add"
+                        replacementsUsed == 0 -> "replacement"
+                        else -> "replacement"
+                    }
+                }
                 if (planManager.isAiTokenLimitReached(aiUsageDate, selectedCategory)) {
                     showUnifiedMealNoticeDialog(
                         title = "Daily AI Limit Reached",
-                        statusMessage = "Maximum daily AI calculations reached for $selectedCategory today.",
+                        statusMessage = "Maximum daily AI calculations reached for $selectedCategory on $aiUsageDate.",
                         explanation = "Daily AI calculation limits exist to preserve server resources and maintain optimal performance for all users.",
-                        nextSteps = "Please try adding meals to this category tomorrow or select a different meal category."
+                        nextSteps = "This allowance stays with $aiUsageDate and does not reset or transfer. Your current form is still open; you can cancel it or save your changes without an estimate if available."
                     )
                     return@setOnClickListener
                 }
 
-                val loading = Toast.makeText(this, "Fetching calories and nutritional values...", Toast.LENGTH_SHORT)
+                dialog.dismiss()
+
+                val loading = Toast.makeText(this, if (forceFresh) "Requesting a fresh nutrition estimate..." else "Fetching calories and nutritional values...", Toast.LENGTH_SHORT)
                 loading.show()
 
                 CalorieSearchEngine.getMealNutritionWithRetries(
@@ -1036,11 +1165,13 @@ class DietPlanActivity : AppCompatActivity() {
                     name,
                     desc,
                     maxImmediateRetries = 1,
-                    budget = planManager.createAiRequestBudget(aiUsageDate, selectedCategory)
+                    budget = planManager.createAiRequestBudget(aiUsageDate, selectedCategory, requestKind, meal?.id),
+                    forceFresh = forceFresh
                 ) { result ->
                     loading.cancel()
                     when (result) {
                         is NutritionResult.Success -> {
+                            dialog.dismiss()
                             val nutrition = result.info
                             val newMeal = (meal ?: Meal()).copy(
                                 name = name,
@@ -1063,20 +1194,61 @@ class DietPlanActivity : AppCompatActivity() {
                                 nutritionOvernightWindowStartAt = 0L,
                                 editCount = nextEditCount
                             )
-                            planManager.saveMealForDate(dateStr, newMeal)
-                            if (meal != null) planManager.recordMealEditOccurred(operationDate)
-                            planManager.syncMealReminder(this@DietPlanActivity, newMeal, dateStr)
-                            rescheduleNutritionRetries()
-                            refreshMeals()
+                            persistMealLocally(dateStr, meal, newMeal, if (meal == null) "add" else "edit") {
+                                dialog.dismiss()
+                                planManager.syncMealReminder(this@DietPlanActivity, newMeal, dateStr)
+                                rescheduleNutritionRetries()
+                                refreshMeals()
+                                Toast.makeText(
+                                    this@DietPlanActivity,
+                                    if (result.fromCache) "Saved with cached nutrition" else "Nutrition estimate updated",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                         is NutritionResult.Error -> {
-                            if (result.code == "ai_daily_limit_reached") {
+                            if (result.code == "ai_daily_limit_reached" && result.scope == "user_budget") {
                                 showUnifiedMealNoticeDialog(
-                                    title = "Daily AI Limit Reached",
+                                    title = "Date's Estimate Allowance Used",
                                     statusMessage = result.message,
-                                    explanation = "No estimate request was started, so this meal was not saved or queued.",
-                                    nextSteps = "Try again tomorrow or use a previously estimated meal."
+                                    explanation = "No Gemini estimate request was started. This blocked attempt does not qualify for automatic retries, and the meal was not saved or changed.",
+                                    nextSteps = "The allowance is permanently tied to this meal date. Your edit form has been dismissed; reopen the meal to review it."
                                 )
+                                return@getMealNutritionWithRetries
+                            }
+                            if (result.code in setOf(
+                                    "meal_add_limit_reached", "meal_category_limit_reached", "meal_edit_limit_reached",
+                                    "template_meal_not_available", "invalid_operation_kind"
+                                )) {
+                                showUnifiedMealNoticeDialog(
+                                    title = "Meal Request Not Allowed",
+                                    statusMessage = result.message,
+                                    explanation = "The estimate service rejected this request before starting a new estimate. Your meal was not saved or changed, and no estimate allowance was used.",
+                                    nextSteps = "Reopen the meal and review its date, category, and remaining allowance."
+                                )
+                                return@getMealNutritionWithRetries
+                            }
+                            if (result.code == "ai_daily_limit_reached") {
+                                val deferredAt = System.currentTimeMillis()
+                                val retryState = NutritionRetryPolicy.queueFirstRetry(meal ?: Meal(), result.code, deferredAt)
+                                val deferredMeal = retryState.copy(
+                                    name = name,
+                                    description = desc,
+                                    mealType = selectedCategory,
+                                    hour = h,
+                                    minute = m,
+                                    isReminderEnabled = swReminder.isChecked,
+                                    calories = null,
+                                    nutritionInfo = null,
+                                    editCount = nextEditCount
+                                )
+                                persistMealLocally(dateStr, meal, deferredMeal, if (meal == null) "add" else "edit") {
+                                    dialog.dismiss()
+                                    planManager.syncMealReminder(this@DietPlanActivity, deferredMeal, dateStr)
+                                    rescheduleNutritionRetries()
+                                    refreshMeals()
+                                    Toast.makeText(this@DietPlanActivity, "Meal saved; estimate queued for retry", Toast.LENGTH_LONG).show()
+                                }
                                 return@getMealNutritionWithRetries
                             }
                             val isQuotaError = result.code in setOf("ai_provider_quota", "ai_provider_rate_limited")
@@ -1112,13 +1284,13 @@ class DietPlanActivity : AppCompatActivity() {
                                 nutritionOvernightWindowStartAt = 0L,
                                 editCount = nextEditCount
                             )
-                            planManager.saveMealForDate(dateStr, newMeal)
-                            if (meal != null) planManager.recordMealEditOccurred(operationDate)
-                            planManager.syncMealReminder(this@DietPlanActivity, newMeal, dateStr)
-                            rescheduleNutritionRetries()
-                            refreshMeals()
+                            persistMealLocally(dateStr, meal, newMeal, if (meal == null) "add" else "edit") {
+                                dialog.dismiss()
+                                planManager.syncMealReminder(this@DietPlanActivity, newMeal, dateStr)
+                                rescheduleNutritionRetries()
+                                refreshMeals()
 
-                            if (isMealTextError) {
+                                if (isMealTextError) {
                                 showUnifiedMealNoticeDialog(
                                     title = if (result.code == "ai_payload_too_large") "Meal Details Too Long" else "Meal Details Need Editing",
                                     statusMessage = result.message,
@@ -1141,13 +1313,14 @@ class DietPlanActivity : AppCompatActivity() {
                                     explanation = "Your meal is saved and remains queued for a later estimate.",
                                     nextSteps = "Automatic retries are scheduled after 30 minutes, 45 minutes later, and 1 hour later, followed by the overnight and morning retry windows."
                                 )
-                            } else {
+                                } else {
                                 showUnifiedMealNoticeDialog(
                                     title = "Calorie Estimate Queued",
                                     statusMessage = result.message,
                                     explanation = "Your meal is saved and remains queued for automatic retry.",
                                     nextSteps = "You can view or edit this meal anytime."
                                 )
+                                }
                             }
                         }
                     }
@@ -1158,6 +1331,11 @@ class DietPlanActivity : AppCompatActivity() {
     }
 
     private fun showMealNutritionPopup(meal: Meal) {
+        val selectedDate = dateFormatter.format(calendar.time)
+        if (meal.isTemplateMeal && selectedDate == java.time.LocalDate.now().toString() && meal.nutritionInfo?.hasAnyNutrition() != true && meal.displayCalories == null) {
+            estimateTemplateMeal(meal, selectedDate)
+            return
+        }
         if (meal.nutritionErrorCode == "ai_payload_too_large" || meal.nutritionErrorCode == "ai_content_blocked") {
             val isPayloadTooLarge = meal.nutritionErrorCode == "ai_payload_too_large"
             showUnifiedMealNoticeDialog(
@@ -1427,19 +1605,90 @@ class DietPlanActivity : AppCompatActivity() {
         }
     }
 
+    private fun estimateTemplateMeal(meal: Meal, mealDate: String) {
+        val requestKind = if (planManager.getAiOperationCount(mealDate, meal.mealType, "add") < 2) "add" else "replacement"
+        if (planManager.isAiTokenLimitReached(mealDate, meal.mealType)) {
+            showUnifiedMealNoticeDialog(
+                title = "Daily Estimate Limit Reached",
+                statusMessage = "The estimate allowance for ${meal.mealType} on $mealDate has been used.",
+                explanation = "Template meals wait until their scheduled date and use that date's allowance.",
+                nextSteps = "Try again if you have an unused estimate allowance for this date."
+            )
+            return
+        }
+        Toast.makeText(this, "Estimating ${meal.name}…", Toast.LENGTH_SHORT).show()
+        CalorieSearchEngine.getMealNutritionWithRetries(
+            context = this,
+            title = meal.name,
+            description = meal.description,
+            maxImmediateRetries = 1,
+            budget = planManager.createAiRequestBudget(mealDate, meal.mealType, requestKind, meal.id)
+        ) { result ->
+            when (result) {
+                is NutritionResult.Success -> {
+                    val updated = meal.copy(calories = result.info.calories, nutritionInfo = result.info, isPendingOvernightRetry = false, nutritionErrorCode = null)
+                    persistMealLocally(mealDate, meal, updated, "estimate") {
+                        refreshMeals()
+                        Toast.makeText(this, if (result.fromCache) "Estimate loaded from memory" else "Nutrition estimate saved", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                is NutritionResult.Error -> {
+                    if (result.code in setOf(
+                            "ai_daily_limit_reached", "meal_add_limit_reached", "meal_category_limit_reached",
+                            "template_meal_not_available"
+                        )) {
+                        showUnifiedMealNoticeDialog(
+                            title = "Meal Estimate Not Available",
+                            statusMessage = result.message,
+                            explanation = "No estimate was started, so this template meal remains unchanged and no automatic retry was queued.",
+                            nextSteps = "The estimate uses the meal date's allowance and is available only on or after that date."
+                        )
+                    } else {
+                        val updated = NutritionRetryPolicy.queueFirstRetry(meal, result.code, System.currentTimeMillis())
+                        persistMealLocally(mealDate, meal, updated, "retry") {
+                            rescheduleNutritionRetries()
+                            refreshMeals()
+                            Toast.makeText(this, "Estimate failed; automatic retry scheduled", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun deleteMeal(mealId: Int) {
         val dateStr = dateFormatter.format(calendar.time)
         val meal = planManager.getMealsForDate(dateStr).find { it.id == mealId } ?: return
+        if (planManager.isFutureTemplateMeal(meal, dateStr)) {
+            AlertDialog.Builder(this)
+                .setTitle("Future template meal")
+                .setMessage("${meal.name} is part of a meal template for $dateStr. Estimates, edits, and deletion are available starting on that date to protect your AI allowance and planned schedule.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
 
         showUnifiedMealDeleteGuidanceDialog(
             meal = meal,
+            mealDate = dateStr,
             onEditChosen = { showEditMealDialog(meal) },
             onDeleteConfirmed = {
-                planManager.deleteMealForDate(dateStr, meal)
-                rescheduleNutritionRetries()
-                refreshMeals()
+                persistMealLocally(dateStr, meal, meal, "delete") {
+                    rescheduleNutritionRetries()
+                    refreshMeals()
+                }
             }
         )
+    }
+
+    private fun showFutureTemplateMealNotice(meal: Meal, date: String) {
+        val parsed = runCatching { java.time.LocalDate.parse(date) }.getOrNull()
+        val dayLabel = parsed?.dayOfWeek?.name?.lowercase()?.replaceFirstChar { it.uppercase() } ?: "Future date"
+        AlertDialog.Builder(this)
+            .setTitle("Template meal not available yet")
+            .setMessage("${meal.name}\n$dayLabel, $date\n\nThis meal was added from a template. Nutrition estimates, edits, and deletion become available on its scheduled date. This prevents estimates from using that date's allowance early.")
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     inner class MealAdapter(
@@ -1494,10 +1743,12 @@ class DietPlanActivity : AppCompatActivity() {
             holder.tvSubtitle.visibility = View.VISIBLE
             
             val mealCalories = m.nutritionInfo?.calories ?: m.calories?.takeIf { it > 0 }
-            val cardWarning = when (m.nutritionErrorCode) {
-                "ai_payload_too_large" -> "Warning: shorten meal details"
-                "ai_content_blocked" -> "Warning: edit title or description"
-                else -> if (m.nutritionAutoRetriesExhausted) "Estimate unavailable • edit meal" else null
+            val cardWarning = when {
+                m.isTemplateMeal && dateFormatter.format(calendar.time) > java.time.LocalDate.now().toString() -> "Template meal • estimate available on ${dateFormatter.format(calendar.time)}"
+                m.nutritionErrorCode == "ai_payload_too_large" -> "Warning: shorten meal details"
+                m.nutritionErrorCode == "ai_content_blocked" -> "Warning: edit title or description"
+                m.nutritionAutoRetriesExhausted -> "Estimate unavailable • edit meal"
+                else -> null
             }
             if (m.isWaterIntakeSummary) {
                 holder.tvTime.visibility = View.GONE
@@ -1512,12 +1763,17 @@ class DietPlanActivity : AppCompatActivity() {
                     m.nutritionInfo?.hasAnyNutrition() == true -> "Partial estimate"
                     else -> "No estimate"
                 }
-                holder.tvTime.text = "${m.formatTime()} • $estimateStatus"
+                val hasTemplateEstimateWarning = m.isTemplateMeal && m.nutritionInfo?.hasAnyNutrition() != true
+                holder.tvTime.text = "${m.formatTime()} • ${if (hasTemplateEstimateWarning) "⚠ " else ""}$estimateStatus"
                 holder.tvTime.setTextColor(
                     when (m.nutritionErrorCode) {
                         "ai_payload_too_large" -> Color.rgb(183, 103, 0)
                         "ai_content_blocked" -> Color.rgb(183, 28, 28)
-                        else -> if (m.nutritionAutoRetriesExhausted) Color.rgb(183, 103, 0) else ContextCompat.getColor(this@DietPlanActivity, R.color.textSecondary)
+                        else -> when {
+                            m.nutritionAutoRetriesExhausted -> Color.rgb(183, 28, 28)
+                            m.isTemplateMeal && dateFormatter.format(calendar.time) > java.time.LocalDate.now().toString() -> Color.rgb(183, 103, 0)
+                            else -> ContextCompat.getColor(this@DietPlanActivity, R.color.textSecondary)
+                        }
                     }
                 )
             }
@@ -1545,9 +1801,11 @@ class DietPlanActivity : AppCompatActivity() {
                 true
             }
 
-            holder.itemView.setOnClickListener { 
+            holder.itemView.setOnClickListener {
                 if (m.isWaterIntakeSummary) {
                     return@setOnClickListener
+                } else if (m.isTemplateMeal && dateFormatter.format(calendar.time) > java.time.LocalDate.now().toString()) {
+                    showFutureTemplateMealNotice(m, dateFormatter.format(calendar.time))
                 } else if (selectedIds.isNotEmpty()) {
                     toggleSelection(m.id)
                 } else if (m.isPendingOvernightRetry) {
@@ -1559,10 +1817,13 @@ class DietPlanActivity : AppCompatActivity() {
             
             val btnDelete = holder.itemView.findViewById<View>(R.id.btnDelete)
             btnDelete.visibility = if (WaterIntakeSummary.allowsDelete(m) && selectedIds.isEmpty()) View.VISIBLE else View.GONE
+            val futureTemplateMeal = m.isTemplateMeal && dateFormatter.format(calendar.time) > java.time.LocalDate.now().toString()
+            btnDelete.alpha = if (futureTemplateMeal) 0.45f else 1f
             btnDelete.setOnClickListener { onDelete(m.id) }
 
             val btnEdit = holder.itemView.findViewById<View>(R.id.btnEdit)
             btnEdit.visibility = if (selectedIds.isNotEmpty()) View.GONE else View.VISIBLE
+            btnEdit.alpha = if (futureTemplateMeal) 0.45f else 1f
             btnEdit.setOnClickListener {
                 if (m.isWaterIntakeSummary) showWaterSummaryAdjustMenu(dateFormatter.format(calendar.time))
                 else onEdit(m)

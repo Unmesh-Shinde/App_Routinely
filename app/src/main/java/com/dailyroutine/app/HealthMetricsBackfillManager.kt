@@ -21,8 +21,8 @@ class HealthMetricsBackfillManager(
         // Version 3: Separated active/total calories
         // Version 4: Distance normalization (meters -> km)
         // Version 5: Persist per-metric sync status and source provenance in Room.
-        // Version 6: Stop copying legacy Heart Points cache values into Room.
-        val currentSchemaVersion = 6
+        // Version 7: stop carrying the retired Heart Points metric into Room.
+        val currentSchemaVersion = 7
         val lastDoneVersion = appPrefs.getInt(KEY_BACKFILL_SCHEMA_VERSION, 0)
 
         if (!force && appPrefs.getBoolean(KEY_BACKFILL_DONE, false) && lastDoneVersion >= currentSchemaVersion) {
@@ -138,8 +138,8 @@ class HealthMetricsBackfillManager(
             }
             
             // Only add if we actually have some data for this day
-            if (current.steps != null || current.sleepHours != null || current.totalCalories != null || 
-                current.activeCalories != null || current.heartPoints != null || current.distanceKm != null || 
+            if (current.steps != null || current.sleepHours != null || current.totalCalories != null ||
+                current.activeCalories != null || current.distanceKm != null ||
                 current.weightKg != null) {
                 entitiesToUpsert[date] = current
             }

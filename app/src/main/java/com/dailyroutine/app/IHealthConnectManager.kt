@@ -1,6 +1,7 @@
 package com.dailyroutine.app
 
 import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.WeightRecord
 import java.time.Instant
 
 interface IHealthConnectManager {
@@ -22,4 +23,6 @@ interface IHealthConnectManager {
     /** Null means the query failed; an empty list is an authoritative no-sessions result. */
     suspend fun readSleepSessionsOrNull(startTime: Instant, endTime: Instant): List<SleepSessionRecord>? = readSleepSessions(startTime, endTime)
     suspend fun readWalkingDurationMinutesOrNull(startTime: Instant, endTime: Instant): Long?
+    /** Null means the read failed; an empty list means Health Connect has no weights in range. */
+    suspend fun readWeightRecordsOrNull(startTime: Instant, endTime: Instant): List<WeightRecord>? = emptyList()
 }

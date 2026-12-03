@@ -2,6 +2,7 @@ package com.dailyroutine.app
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -24,7 +25,7 @@ class PlanManagerTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        context.getSharedPreferences("plans_pref", Context.MODE_PRIVATE).edit().clear().commit()
+        resetPlanRoomStoreForTest(context)
         manager = PlanManager(context)
     }
 
@@ -48,6 +49,55 @@ class PlanManagerTest {
         assertEquals(listOf("Dal Rice"), dayTwoMeals.map { it.name })
         assertNotEquals(101, dayOneMeals.single().id)
         assertNotEquals(102, dayTwoMeals.single().id)
+        assertTrue(dayOneMeals.single().isTemplateMeal)
+        assertNull(dayOneMeals.single().nutritionInfo)
+        assertNull(dayOneMeals.single().calories)
+    }
+
+    @Test
+    fun mealAndWorkoutEntriesAreRoomBackedAndSurvivePlanCacheReload() = runBlocking {
+        val meal = Meal(id = 601, name = "Room oats", mealType = "Breakfast")
+        val exercise = Exercise(id = 602, name = "Room walk")
+        manager.saveMealForDate("2026-07-12", meal)
+        manager.saveExerciseForDate("2026-07-12", exercise)
+
+        val records = RoutinelyDatabase.getInstance(context).planRecordDao().getAll()
+        assertTrue(records.any { it.recordType == "meal" && it.recordDate == "2026-07-12" })
+        assertTrue(records.any { it.recordType == "workout" && it.recordDate == "2026-07-12" })
+
+        PlanManager.resetPlanCacheForTests()
+        val reloaded = PlanManager(context)
+        assertEquals(listOf(meal), reloaded.getMealsForDate("2026-07-12"))
+        assertEquals(listOf(exercise), reloaded.getExercisesForDate("2026-07-12"))
+    }
+
+    @Test
+    fun futureTemplateMealMutationGuardBlocksOnlyFutureTemplateEntries() {
+        val templateMeal = Meal(id = 9, name = "Planned oats", isTemplateMeal = true)
+        assertTrue(manager.isFutureTemplateMeal(templateMeal, "2026-07-02", "2026-07-01"))
+        assertFalse(manager.isFutureTemplateMeal(templateMeal, "2026-07-01", "2026-07-01"))
+        assertFalse(manager.isFutureTemplateMeal(templateMeal.copy(isTemplateMeal = false), "2026-07-02", "2026-07-01"))
+    }
+
+    @Test
+    fun legacyMealDraftsArePromotedIntoRoomDuringLocalStorageMigration() = runBlocking {
+        resetPlanRoomStoreForTest(context)
+        val date = "2026-07-01"
+        val saved = Meal(id = 90, name = "Previous saved meal")
+        val draft = saved.copy(name = "Pending local edit")
+        val plan = DietPlan().apply { dailyMeals[date] = mutableListOf(saved) }
+        context.getSharedPreferences("plans_pref", Context.MODE_PRIVATE).edit()
+            .putString("diet_calendar_data", com.google.gson.Gson().toJson(plan))
+            .putString("unsynced_meal_drafts", com.google.gson.Gson().toJson(mapOf(date to listOf(draft))))
+            .commit()
+
+        val migrated = PlanManager(context)
+
+        assertEquals(listOf(draft), migrated.getMealsForDate(date))
+        assertTrue(RoutinelyDatabase.getInstance(context).planRecordDao().getAll().any {
+            it.recordType == "meal" && it.recordDate == date
+        })
+        assertFalse(context.getSharedPreferences("plans_pref", Context.MODE_PRIVATE).contains("unsynced_meal_drafts"))
     }
 
     @Test
@@ -65,6 +115,27 @@ class PlanManagerTest {
         val tooLong = manager.applyMealTemplateToRange(template.id, "2026-07-12", "2026-07-13")
         assertFalse(tooLong.applied)
         assertTrue(tooLong.failureReason.orEmpty().contains("1-day template"))
+    }
+
+    @Test
+    fun mealTemplateConflictResolution_canReplaceOrKeepExistingMeals() {
+        manager.saveMealForDate("2026-07-01", Meal(id = 811, name = "Template Oats", mealType = "Breakfast"))
+        assertTrue(manager.createMealTemplateFromRange("Breakfast plan", "2026-07-01", "2026-07-01", allowEmpty = false))
+        val template = manager.listMealTemplates().single()
+        manager.saveMealForDate("2026-07-10", Meal(id = 812, name = "Existing Eggs", mealType = "Breakfast"))
+
+        val kept = manager.applyMealTemplateToRange(template.id, "2026-07-10", "2026-07-10", MealTemplateConflictResolution.KEEP_EXISTING)
+        assertTrue(kept.applied)
+        assertEquals(listOf("Existing Eggs", "Template Oats"), manager.getMealsForDate("2026-07-10").map { it.name })
+
+        manager.clearDietData()
+        manager.saveMealForDate("2026-07-01", Meal(id = 813, name = "Template Oats", mealType = "Breakfast"))
+        assertTrue(manager.createMealTemplateFromRange("Breakfast plan", "2026-07-01", "2026-07-01", allowEmpty = false))
+        manager.saveMealForDate("2026-07-10", Meal(id = 814, name = "Existing Eggs", mealType = "Breakfast"))
+        val replaceTemplate = manager.listMealTemplates().single()
+        val replaced = manager.applyMealTemplateToRange(replaceTemplate.id, "2026-07-10", "2026-07-10", MealTemplateConflictResolution.REPLACE_EXISTING)
+        assertTrue(replaced.applied)
+        assertEquals(listOf("Template Oats"), manager.getMealsForDate("2026-07-10").map { it.name })
     }
 
     @Test
@@ -140,6 +211,25 @@ class PlanManagerTest {
     }
 
     @Test
+    fun mealTemplateReplacement_keepsLocalManualWaterSummaryAndDoesNotCopyItIntoTemplate() {
+        val sourceDate = "2026-07-01"
+        val targetDate = "2026-07-10"
+        manager.saveMealForDate(sourceDate, Meal(id = 1, name = "Oats", mealType = "Breakfast"))
+        manager.saveMealForDate(sourceDate, Meal(id = 2, name = "Water", isWaterIntakeSummary = true))
+        manager.saveMealForDate(targetDate, Meal(id = 3, name = "Old meal", mealType = "Lunch"))
+        manager.saveMealForDate(targetDate, Meal(id = 4, name = "Water", isWaterIntakeSummary = true))
+        assertTrue(manager.createMealTemplateFromRange("Breakfast plan", sourceDate, sourceDate, allowEmpty = false))
+        val template = manager.listMealTemplates().single()
+
+        val result = manager.applyMealTemplateToRange(template.id, targetDate, targetDate, MealTemplateConflictResolution.REPLACE_EXISTING)
+
+        assertTrue(result.applied)
+        assertEquals(setOf("Oats", "Water"), manager.getMealsForDate(targetDate).map { it.name }.toSet())
+        assertTrue(manager.getMealsForDate(targetDate).single { it.isWaterIntakeSummary }.isWaterIntakeSummary)
+        assertTrue(template.mealsByDayOffset.values.flatten().none { it.isWaterIntakeSummary })
+    }
+
+    @Test
     fun nutritionTextErrors_areFilteredSortedByOriginalAddTimeAndDisappearAfterResolution() {
         val earlier = Meal(
             id = 650,
@@ -203,63 +293,51 @@ class PlanManagerTest {
     }
 
     @Test
-    fun strategyCTokenCapping_grantsReplacementCreditOnDelete() {
+    fun dateKeyedEstimateQuota_isNineAndDeletionDoesNotRestoreIt() {
         val date = "2026-07-01"
         val category = "Breakfast"
 
         assertEquals(0, manager.getAiTokenCount(date, category))
-        assertFalse(manager.isAiTokenLimitReached(date, category))
-
-        manager.incrementAiTokenCount(date, category)
-        manager.incrementAiTokenCount(date, category)
-        assertEquals(2, manager.getAiTokenCount(date, category))
+        repeat(9) { manager.incrementAiTokenCount(date, category) }
+        assertEquals(9, manager.getAiTokenCount(date, category))
         assertTrue(manager.isAiTokenLimitReached(date, category))
 
-        // Deleting a meal grants 1 replacement credit
         val meal = Meal(id = 701, name = "Oats", mealType = category)
         manager.saveMealForDate(date, meal)
         manager.deleteMealForDate(date, meal)
 
-        assertEquals(1, manager.getReplacementCreditCount(date, category))
-        assertFalse(manager.isAiTokenLimitReached(date, category))
-
-        manager.incrementAiTokenCount(date, category)
+        assertEquals(9, manager.getAiTokenCount(date, category))
         assertTrue(manager.isAiTokenLimitReached(date, category))
+        assertFalse(manager.isAiTokenLimitReached("2026-07-02", category))
     }
+
+	@Test
+	fun `replacement estimate allowance does not depend on local delete marker`() {
+		val manager = PlanManager(ApplicationProvider.getApplicationContext())
+		val date = "2026-07-21"
+		repeat(2) { assertTrue(manager.tryReserveAiToken(date, "Breakfast", operationKind = "add")) }
+		assertTrue(manager.tryReserveAiToken(date, "Breakfast", operationKind = "replacement"))
+		assertFalse(manager.tryReserveAiToken(date, "Breakfast", operationKind = "replacement"))
+	}
+
+	@Test
+	fun `releasing an estimate reservation restores its date and category allowance`() {
+		val manager = PlanManager(ApplicationProvider.getApplicationContext())
+		val date = "2026-07-22"
+		assertTrue(manager.tryReserveAiToken(date, "Lunch", operationKind = "add"))
+		manager.releaseAiTokenReservation(date, "Lunch", operationKind = "add")
+		assertEquals(0, manager.getAiOperationCount(date, "Lunch", "add"))
+		repeat(2) { assertTrue(manager.tryReserveAiToken(date, "Lunch", operationKind = "add")) }
+		assertFalse(manager.tryReserveAiToken(date, "Lunch", operationKind = "add"))
+	}
 
     @Test
-    fun primaryMealQualifyingRule_and_disciplineStreakSystem() {
-        // Snack alone does NOT qualify as a primary meal
-        manager.saveMealForDate("2026-07-01", Meal(id = 801, name = "Chips", mealType = "Snack"))
-        assertFalse(manager.hasPrimaryMealLogged("2026-07-01"))
-
-        // Breakfast qualifies as primary meal
-        manager.saveMealForDate("2026-07-02", Meal(id = 802, name = "Eggs", mealType = "Breakfast"))
-        assertTrue(manager.hasPrimaryMealLogged("2026-07-02"))
-
-        // Build 3 qualifying primary days (July 2, July 3, July 4)
-        manager.saveMealForDate("2026-07-03", Meal(id = 803, name = "Rice", mealType = "Lunch"))
-        manager.saveMealForDate("2026-07-04", Meal(id = 804, name = "Soup", mealType = "Dinner"))
-
-        // July 1 (snack only) does not advance streak.
-        manager.evaluateStreaks("2026-07-03") // Evaluates July 2
-        assertFalse(manager.isEditBonusActive("2026-07-03"))
-
-        manager.evaluateStreaks("2026-07-04") // Evaluates July 3
-        assertFalse(manager.isEditBonusActive("2026-07-04"))
-
-        manager.evaluateStreaks("2026-07-05") // Evaluates July 4 (3rd qualifying day)
-        assertTrue(manager.isEditBonusActive("2026-07-05"))
-        assertTrue(manager.isDeleteBonusActive("2026-07-05"))
-        assertEquals(3, manager.getBonusAllowedEdits("2026-07-05"))
-        assertEquals(2, manager.getBonusAllowedReplacementCredits("2026-07-05"))
-        assertEquals("both", manager.consumePendingStreakPopup())
-
-        // Active for exactly three dates: July 5, July 6, and July 7.
-        assertTrue(manager.isEditBonusActive("2026-07-06"))
-        assertTrue(manager.isEditBonusActive("2026-07-07"))
-        assertFalse(manager.isEditBonusActive("2026-07-08"))
-        assertEquals(2, manager.getBonusAllowedEdits("2026-07-08"))
+    fun dailyEditEstimateBucketAllowsSixPerCategoryDateForThreeMealSlots() {
+        val date = "2026-07-12"
+        repeat(6) { assertTrue(manager.tryReserveAiToken(date, "Lunch", operationKind = "edit")) }
+        assertFalse(manager.tryReserveAiToken(date, "Lunch", operationKind = "edit"))
+        assertEquals(6, manager.getAiOperationCount(date, "Lunch", "edit"))
     }
+
 }
 

@@ -13,8 +13,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.UUID
 import kotlin.math.roundToInt
 
 sealed class GeminiResult<out T> {
@@ -68,8 +70,12 @@ object GeminiClient {
         description: String,
         context: Context? = null,
         automaticRetryCategory: String? = null,
+        requestMealDate: String? = null,
+        requestMealCategory: String? = null,
+        requestOperationKind: String? = null,
+        requestMealId: Int? = null,
     ): GeminiResult<MealNutritionInfo> = withContext(Dispatchers.IO) {
-        val body = createMealNutritionRequestBody(title, description, automaticRetryCategory)
+        val body = createMealNutritionRequestBody(title, description, automaticRetryCategory, requestMealDate, requestMealCategory, requestOperationKind, requestMealId)
         val response = postToBackendWithDetails("/v1/ai/meal-calories", body)
         if (response.json != null) {
             val info = parseMealNutritionResponse(response.json)
@@ -88,9 +94,10 @@ object GeminiClient {
             "ai_provider_bad_request" -> "The nutrition request could not be processed. Your meal is saved while the request is checked."
             "ai_empty_response" -> "AI returned incomplete nutrition details. Please try again."
             "ai_provider_auth_error", "unauthorized" -> "AI service authorization error. Please check server status."
-            "ai_retry_budget_exhausted" -> "The daily automatic estimate allowance for this meal category is used. The meal remains saved until the reset."
+            "ai_retry_budget_exhausted" -> "The automatic retry allowance for this meal category and date is used. This retry allowance does not transfer to another date."
             "ai_provider_daily_budget_reached" -> "The shared daily nutrition service limit has been reached. The meal remains saved until the reset."
             "ai_budget_unavailable" -> "The nutrition service could not check its retry allowance. The meal remains saved for another attempt."
+            "ai_provider_unavailable" -> "No Gemini estimate request was sent because the available provider routes are temporarily unavailable. The estimate can be retried later."
             "network_error" -> "Unable to connect to AI server. Please check your internet connection."
             "ai_invalid_response" -> "The nutrition service returned an unusable response. Your meal is saved for another attempt."
             else -> "AI service temporary error. Please try again shortly."
@@ -110,14 +117,27 @@ object GeminiClient {
     internal fun createMealNutritionRequestBody(
         title: String,
         description: String,
-        automaticRetryCategory: String? = null
+        automaticRetryCategory: String? = null,
+        mealDate: String? = null,
+        mealCategory: String? = null,
+        operationKind: String? = null,
+        mealId: Int? = null
     ): JSONObject = JSONObject().apply {
         put("title", title)
         put("description", description)
         if (!automaticRetryCategory.isNullOrBlank()) {
             put("request_kind", "automatic_retry")
             put("meal_category", automaticRetryCategory)
+        } else if (!mealDate.isNullOrBlank()) {
+            put("request_kind", "user_initiated")
+            put("meal_category", mealCategory ?: "")
+            put("operation_kind", operationKind ?: "edit")
+            mealId?.let { put("meal_id", it) }
         }
+        if (!mealDate.isNullOrBlank()) {
+            put("meal_date", mealDate)
+        }
+        put("meal_timezone", java.time.ZoneId.systemDefault().id)
     }
 
     internal fun parseMealNutritionResponse(responseJson: JSONObject): MealNutritionInfo {
@@ -217,7 +237,7 @@ object GeminiClient {
         0.0
     }
 
-    private data class BackendResponse(
+    internal data class BackendResponse(
         val json: JSONObject?,
         val statusCode: Int = 0,
         val errorCode: String = "",
@@ -228,7 +248,85 @@ object GeminiClient {
         val errorMessage: String = ""
     )
 
-    private suspend fun postToBackendWithDetails(path: String, body: JSONObject): BackendResponse {
+    internal suspend fun loadMealDay(date: String): BackendResponse = withContext(Dispatchers.IO) {
+        requestToBackendWithDetails("/v1/meals?start_date=$date&end_date=$date", "GET", null)
+    }
+
+    internal suspend fun bootstrapMealDay(date: String, mealsJson: String, quotasJson: String): BackendResponse = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("date", date)
+            put("timezone", java.time.ZoneId.systemDefault().id)
+            put("meals", JSONArray(mealsJson))
+            put("quotas", JSONArray(quotasJson))
+        }
+        requestToBackendWithDetails("/v1/meals/day/bootstrap", "POST", body)
+    }
+
+    internal suspend fun saveMealDay(
+        date: String,
+        expectedRevision: Long,
+        action: String,
+        category: String,
+        mealId: Int,
+        mealsJson: String
+    ): BackendResponse = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("operation_id", UUID.randomUUID().toString())
+            put("date", date)
+            put("expected_revision", expectedRevision)
+            put("action", action)
+            put("category", category)
+            put("meal_id", mealId)
+            put("timezone", java.time.ZoneId.systemDefault().id)
+            put("meals", JSONArray(mealsJson))
+        }
+        requestToBackendWithDetails("/v1/meals/day", "POST", body)
+    }
+
+    internal suspend fun saveMealTemplate(templateId: String, action: String, templateJson: String? = null): BackendResponse = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("action", action)
+            put("template_id", templateId)
+            if (action == "upsert" && templateJson != null) put("template", JSONObject(templateJson))
+        }
+        requestToBackendWithDetails("/v1/meals/templates", "POST", body)
+    }
+
+    internal suspend fun applyMealTemplate(payload: JSONObject): BackendResponse = withContext(Dispatchers.IO) {
+        requestToBackendWithDetails("/v1/meals/template-apply", "POST", payload)
+    }
+
+    internal suspend fun removeMealTemplateRange(range: AppliedTemplateRange): BackendResponse = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("action", "delete")
+            put("template_id", range.templateId)
+            put("start_date", range.startDate)
+            put("end_date", range.endDate)
+        }
+        requestToBackendWithDetails("/v1/meals/template-ranges", "POST", body)
+    }
+
+    internal suspend fun saveMealTemplateRange(range: AppliedTemplateRange, rangeId: String): BackendResponse = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("action", "upsert")
+            put("template_id", range.templateId)
+            put("range_id", rangeId)
+            put("start_date", range.startDate)
+            put("end_date", range.endDate)
+            put("range", JSONObject().apply {
+                put("templateId", range.templateId)
+                put("templateName", range.templateName)
+                put("startDate", range.startDate)
+                put("endDate", range.endDate)
+            })
+        }
+        requestToBackendWithDetails("/v1/meals/template-ranges", "POST", body)
+    }
+
+    private suspend fun postToBackendWithDetails(path: String, body: JSONObject): BackendResponse =
+        requestToBackendWithDetails(path, "POST", body)
+
+    private suspend fun requestToBackendWithDetails(path: String, method: String, body: JSONObject?): BackendResponse {
         val backendUrl = BuildConfig.AI_BACKEND_URL.trim().trimEnd('/')
         if (backendUrl.isBlank()) {
             Log.w(LOG_TAG, "AI_BACKEND_URL is blank. Configure it in local.properties.")
@@ -268,12 +366,13 @@ object GeminiClient {
                     return BackendResponse(null, 401, "ai_provider_auth_error", "firebase")
                 }
 
+                val requestBody = body?.toString()?.toRequestBody("application/json".toMediaType())
                 val request = Request.Builder()
                     .url(backendUrl + path)
                     .addHeader("Authorization", "Bearer $idToken")
                     .addHeader("X-Firebase-AppCheck", appCheckToken)
                     .addHeader("Content-Type", "application/json")
-                    .post(body.toString().toRequestBody("application/json".toMediaType()))
+                    .method(method, requestBody)
                     .build()
 
                 client.newCall(request).execute().use { response ->

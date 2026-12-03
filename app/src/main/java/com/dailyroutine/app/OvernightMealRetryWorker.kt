@@ -16,6 +16,7 @@ class OvernightMealRetryWorker(context: Context, params: WorkerParameters) : Cor
 
     override suspend fun doWork(): Result {
         val manager = PlanManager(applicationContext)
+        val repository = MealPlanRepository(manager)
         manager.initializeLegacyNutritionRetries()
         val now = System.currentTimeMillis()
         val dueMeals = manager.getPendingOvernightMeals()
@@ -29,40 +30,66 @@ class OvernightMealRetryWorker(context: Context, params: WorkerParameters) : Cor
         }
 
         Log.i(TAG, "Processing ${dueMeals.size} due automatic meal estimate retries.")
+        var persistenceFailed = false
         for ((date, meal) in dueMeals) {
+            when (val loaded = repository.loadDay(date)) {
+                is MealPlanResult.Loaded -> Unit
+                is MealPlanResult.Failed -> {
+                    Log.w(TAG, "Could not read the local meal day $date: ${loaded.errorCode}")
+                    persistenceFailed = true
+                    break
+                }
+                MealPlanResult.Saved -> Unit
+            }
+            val currentMeal = manager.getMealsForDate(date).firstOrNull { it.id == meal.id } ?: continue
+            if (!currentMeal.isPendingOvernightRetry || currentMeal.nextNutritionRetryAt > System.currentTimeMillis()) continue
             val result = CalorieSearchEngine.fetchMealNutritionDirect(
                 context = applicationContext,
-                title = meal.name,
-                description = meal.description,
-                automaticRetryCategory = meal.mealType
+                title = currentMeal.name,
+                description = currentMeal.description,
+                automaticRetryCategory = currentMeal.mealType,
+                mealDate = date
             )
 
             when (result) {
                 is NutritionResult.Success -> {
-                    manager.updateMealNutrition(
-                        date = date,
-                        mealId = meal.id,
-                        info = result.info,
-                        markPendingFalse = true,
-                        expectedName = meal.name,
-                        expectedDescription = meal.description
+                    val updated = currentMeal.copy(
+                        calories = result.info.calories,
+                        nutritionInfo = result.info,
+                        isPendingOvernightRetry = false,
+                        queuedTimestamp = 0L,
+                        manualRetryAttempted = false,
+                        nutritionErrorCode = null,
+                        nutritionDayRetriesUsed = 0,
+                        nutritionOvernightRetriesUsed = 0,
+                        nutritionRetryStage = null,
+                        nextNutritionRetryAt = 0L,
+                        nutritionAutoRetriesExhausted = false,
+                        nutritionOvernightWindowStartAt = 0L
                     )
+                    if (repository.saveMeal(date, "retry", updated) is MealPlanResult.Failed) {
+                        persistenceFailed = true
+                        break
+                    }
                     Log.i(TAG, "Automatic retry succeeded for meal '${meal.name}' ($date).")
                 }
                 is NutritionResult.Error -> {
+                    val updated: Meal
                     if (result.code in BUDGET_DEFERRED_CODES) {
-                        manager.updateMealRetryState(date, meal.id, meal.name, meal.description) { current ->
-                            NutritionRetryPolicy.deferForBudget(
-                                current = current,
-                                errorCode = result.code,
-                                retryAt = result.retryAtMillis ?: 0L,
-                                now = now
-                            )
-                        }
+                        updated = NutritionRetryPolicy.deferForBudget(
+                            current = currentMeal,
+                            errorCode = result.code,
+                            retryAt = result.retryAtMillis ?: 0L,
+                            now = now
+                        )
                         Log.w(TAG, "Automatic retry for '${meal.name}' deferred until budget reset; attempt counters unchanged.")
                     } else {
                         Log.w(TAG, "Automatic retry failed for '${meal.name}' ($date): ${result.code}")
-                        recordFailure(manager, date, meal, result)
+                        updated = recordFailure(currentMeal, result)
+                    }
+                    if (repository.saveMeal(date, "retry", updated) is MealPlanResult.Failed) {
+                        persistenceFailed = true
+                        break
                     }
                 }
             }
@@ -70,15 +97,16 @@ class OvernightMealRetryWorker(context: Context, params: WorkerParameters) : Cor
         }
 
         NutritionRetryScheduler.schedule(applicationContext)
-        return Result.success()
+        return if (persistenceFailed) Result.retry() else Result.success()
     }
 
-    private fun recordFailure(manager: PlanManager, date: String, meal: Meal, result: NutritionResult.Error) {
+    private fun recordFailure(meal: Meal, result: NutritionResult.Error): Meal {
         val now = System.currentTimeMillis()
         val retryable = result.retryable || result.code in RETRYABLE_CODES
-        manager.updateMealRetryState(date, meal.id, meal.name, meal.description) { current ->
-            if (retryable) NutritionRetryPolicy.afterRetryableFailure(current, result.code, now)
-            else NutritionRetryPolicy.afterPermanentFailure(current, result.code)
+        return if (retryable) {
+            NutritionRetryPolicy.afterRetryableFailure(meal, result.code, now)
+        } else {
+            NutritionRetryPolicy.afterPermanentFailure(meal, result.code)
         }
     }
 

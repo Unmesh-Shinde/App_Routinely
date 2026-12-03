@@ -46,4 +46,15 @@ class GeminiClientRetryMetadataTest {
         assertEquals("user_budget", parsed.scope)
         assertEquals(true, parsed.retryable)
     }
+
+    @Test
+    fun manualEditEstimate_includesStableMealIdentityForBackendEditLimit() {
+        val body = GeminiClient.createMealNutritionRequestBody(
+            title = "Oats", description = "With milk", mealDate = "2026-11-23",
+            mealCategory = "Breakfast", operationKind = "edit", mealId = 712
+        )
+        assertEquals(712, body.getInt("meal_id"))
+        assertEquals("edit", body.getString("operation_kind"))
+    }
+
 }

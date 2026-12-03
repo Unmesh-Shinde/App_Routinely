@@ -8,6 +8,9 @@ import androidx.room.Transaction
 
 @Dao
 interface DailyHealthMetricDao {
+    @Query("SELECT * FROM daily_health_metrics ORDER BY date ASC")
+    suspend fun getAllMetrics(): List<DailyHealthMetricEntity>
+
     @Query("SELECT * FROM daily_health_metrics WHERE date = :date LIMIT 1")
     suspend fun getMetric(date: String): DailyHealthMetricEntity?
 
@@ -35,9 +38,6 @@ interface DailyHealthMetricDao {
             totalCalories = COALESCE(:totalCalories, totalCalories),
             totalCaloriesSyncStatus = CASE WHEN :totalCalories IS NULL THEN totalCaloriesSyncStatus ELSE :totalCaloriesSyncStatus END,
             totalCaloriesSource = CASE WHEN :totalCalories IS NULL THEN totalCaloriesSource ELSE COALESCE(:totalCaloriesSource, totalCaloriesSource) END,
-            heartPoints = COALESCE(:heartPoints, heartPoints),
-            heartPointsSyncStatus = CASE WHEN :heartPoints IS NULL THEN heartPointsSyncStatus ELSE :heartPointsSyncStatus END,
-            heartPointsSource = CASE WHEN :heartPoints IS NULL THEN heartPointsSource ELSE COALESCE(:heartPointsSource, heartPointsSource) END,
             distanceKm = COALESCE(:distanceKm, distanceKm),
             distanceKmSyncStatus = CASE WHEN :distanceKm IS NULL THEN distanceKmSyncStatus ELSE :distanceKmSyncStatus END,
             distanceKmSource = CASE WHEN :distanceKm IS NULL THEN distanceKmSource ELSE COALESCE(:distanceKmSource, distanceKmSource) END,
@@ -62,9 +62,6 @@ interface DailyHealthMetricDao {
         totalCalories: Double?,
         totalCaloriesSyncStatus: String,
         totalCaloriesSource: String?,
-        heartPoints: Double?,
-        heartPointsSyncStatus: String,
-        heartPointsSource: String?,
         distanceKm: Double?,
         distanceKmSyncStatus: String,
         distanceKmSource: String?,
@@ -92,9 +89,6 @@ interface DailyHealthMetricDao {
             totalCalories = patch.totalCalories,
             totalCaloriesSyncStatus = patch.totalCaloriesSyncStatus,
             totalCaloriesSource = patch.totalCaloriesSource,
-            heartPoints = patch.heartPoints,
-            heartPointsSyncStatus = patch.heartPointsSyncStatus,
-            heartPointsSource = patch.heartPointsSource,
             distanceKm = patch.distanceKm,
             distanceKmSyncStatus = patch.distanceKmSyncStatus,
             distanceKmSource = patch.distanceKmSource,
@@ -114,5 +108,11 @@ interface DailyHealthMetricDao {
 
     @Query("DELETE FROM daily_health_metrics")
     suspend fun deleteAll()
+
+    @Transaction
+    suspend fun replaceAll(metrics: List<DailyHealthMetricEntity>) {
+        deleteAll()
+        if (metrics.isNotEmpty()) upsertAll(metrics)
+    }
 }
 

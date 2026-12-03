@@ -22,6 +22,8 @@ sealed class NutritionResult {
 data class AiRequestBudget(
     val usageDate: String,
     val mealType: String,
+    val operationKind: String = "edit",
+    val mealId: Int? = null,
     val reserve: () -> Boolean,
     val release: () -> Unit
 ) {
@@ -67,6 +69,7 @@ object CalorieSearchEngine {
         title: String,
         description: String,
         budget: AiRequestBudget? = null,
+        forceFresh: Boolean = false,
         onResult: (NutritionResult) -> Unit
     ) {
         val normalizedTitle = title.lowercase().trim()
@@ -76,30 +79,18 @@ object CalorieSearchEngine {
             return
         }
 
-        val learnedLocally = CalorieEstimator.getLearnedMealNutrition(context, title, description)
-        if (learnedLocally != null && learnedLocally.hasAnyNutrition()) {
-            onResult(NutritionResult.Success(learnedLocally, fromCache = true))
+        val cacheKey = "v7_nutrition|title=$normalizedTitle|desc=$normalizedDescription"
+        val cachedNutrition = findCachedNutrition(context, title, description, cacheKey, forceFresh)
+        if (cachedNutrition != null) {
+            onResult(NutritionResult.Success(cachedNutrition, fromCache = true))
             return
         }
 
-        val cacheKey = "v7_nutrition|title=$normalizedTitle|desc=$normalizedDescription"
-        val cache = context.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
-        val cachedJson = cache.getString(cacheKey, null)
-        if (cachedJson != null) {
-            try {
-                val cachedObj = Gson().fromJson(cachedJson, MealNutritionInfo::class.java)
-                if (cachedObj != null && cachedObj.hasAnyNutrition()) {
-                    cache.edit().putString(cacheKey, Gson().toJson(cachedObj)).apply()
-                    CalorieEstimator.saveLearnedMeal(context, title, description, cachedObj)
-                    onResult(NutritionResult.Success(cachedObj, fromCache = true))
-                    return
-                } else {
-                    cache.edit().remove(cacheKey).apply()
-                }
-            } catch (_: Exception) {}
+        val requestKey = buildString {
+            append(cacheKey)
+            if (forceFresh) append("|forceFresh")
+            if (budget != null) append("|budget=${budget.inFlightKey}")
         }
-
-        val requestKey = if (budget == null) cacheKey else "$cacheKey|budget=${budget.inFlightKey}"
         if (!inFlightRequests.addOrJoin(requestKey, onResult)) return
 
         if (budget != null) {
@@ -113,19 +104,25 @@ object CalorieSearchEngine {
                     requestKey,
                     NutritionResult.Error(
                         "ai_daily_limit_reached",
-                        "Daily AI calculation limit reached for ${budget.mealType}. Try again tomorrow."
+                        "The fresh-estimate allowance for ${budget.mealType} on ${budget.usageDate} is used. This allowance stays with that date and does not reset or transfer.",
+                        scope = "user_budget"
                     )
                 )
                 return
             }
         }
 
+        val cache = context.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
         scope.launch {
             val result = try {
                 when (val geminiResult = GeminiClient.getNutritionResultForMeal(
                     title = normalizedTitle,
                     description = normalizedDescription,
-                    context = context.applicationContext
+                    context = context.applicationContext,
+                    requestMealDate = budget?.usageDate,
+                    requestMealCategory = budget?.mealType,
+                    requestOperationKind = budget?.operationKind,
+                    requestMealId = budget?.mealId
                 )) {
                     is GeminiResult.Success -> {
                         val info = CalorieEstimator.enrichMealNutrition(geminiResult.data)
@@ -164,12 +161,44 @@ object CalorieSearchEngine {
             if (budget != null && result is NutritionResult.Error && result.code in setOf(
                     "ai_provider_auth_error",
                     "unauthorized",
-                    "ai_provider_not_configured"
+                    "ai_provider_not_configured",
+                    "ai_provider_daily_budget_reached",
+                    "ai_provider_unavailable",
+                    "ai_budget_unavailable"
                 )
             ) {
                 runCatching { budget.release() }
             }
             inFlightRequests.complete(requestKey, result)
+        }
+    }
+
+    internal fun findCachedNutrition(
+        context: Context,
+        title: String,
+        description: String,
+        cacheKey: String,
+        forceFresh: Boolean
+    ): MealNutritionInfo? {
+        if (forceFresh) return null
+
+        val learnedLocally = CalorieEstimator.getLearnedMealNutrition(context, title, description)
+        if (learnedLocally != null && learnedLocally.hasAnyNutrition()) return learnedLocally
+
+        val cache = context.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
+        val cachedJson = cache.getString(cacheKey, null) ?: return null
+        return try {
+            val cachedNutrition = Gson().fromJson(cachedJson, MealNutritionInfo::class.java)
+            if (cachedNutrition != null && cachedNutrition.hasAnyNutrition()) {
+                cache.edit().putString(cacheKey, Gson().toJson(cachedNutrition)).apply()
+                CalorieEstimator.saveLearnedMeal(context, title, description, cachedNutrition)
+                cachedNutrition
+            } else {
+                cache.edit().remove(cacheKey).apply()
+                null
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -179,13 +208,14 @@ object CalorieSearchEngine {
         description: String,
         maxImmediateRetries: Int = 1,
         budget: AiRequestBudget? = null,
+        forceFresh: Boolean = false,
         onResult: (NutritionResult) -> Unit
     ) {
         var attemptsMade = 0
         var lastAttemptFailure: NutritionResult.Error? = null
         fun attemptFetch() {
             attemptsMade++
-            getMealNutritionResult(context, title, description, budget) { result ->
+            getMealNutritionResult(context, title, description, budget, forceFresh) { result ->
                 when (result) {
                     is NutritionResult.Success -> onResult(result)
                     is NutritionResult.Error -> {
@@ -216,7 +246,8 @@ object CalorieSearchEngine {
         title: String,
         description: String,
         budget: AiRequestBudget? = null,
-        automaticRetryCategory: String? = null
+        automaticRetryCategory: String? = null,
+        mealDate: String? = null
     ): NutritionResult {
         val normalizedTitle = title.lowercase().trim()
         val normalizedDescription = description.lowercase().trim()
@@ -238,7 +269,7 @@ object CalorieSearchEngine {
             if (!reserved) {
                 return NutritionResult.Error(
                     "ai_daily_limit_reached",
-                    "Daily AI calculation limit reached for ${budget.mealType}. The meal remains queued for a later retry."
+                    "The fresh-estimate allowance for ${budget.mealType} on ${budget.usageDate} is used. The meal remains queued for an automatic retry using its separate date-keyed retry allowance."
                 )
             }
         }
@@ -247,7 +278,11 @@ object CalorieSearchEngine {
             title = normalizedTitle,
             description = normalizedDescription,
             context = context.applicationContext,
-            automaticRetryCategory = automaticRetryCategory
+            automaticRetryCategory = automaticRetryCategory,
+            requestMealDate = mealDate,
+            requestMealCategory = budget?.mealType ?: automaticRetryCategory,
+            requestOperationKind = budget?.operationKind,
+            requestMealId = budget?.mealId
         )) {
             is GeminiResult.Success -> {
                 val info = CalorieEstimator.enrichMealNutrition(geminiResult.data)
@@ -279,7 +314,10 @@ object CalorieSearchEngine {
         if (budget != null && result is NutritionResult.Error && result.code in setOf(
                 "ai_provider_auth_error",
                 "unauthorized",
-                "ai_provider_not_configured"
+                "ai_provider_not_configured",
+                "ai_provider_daily_budget_reached",
+                "ai_provider_unavailable",
+                "ai_budget_unavailable"
             )
         ) {
             runCatching { budget.release() }

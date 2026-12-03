@@ -40,7 +40,6 @@ class HealthMetricsRepositoryTest {
         repository.upsertSteps("2026-07-09", steps = 8000L, synced = true)
         repository.upsertSleep("2026-07-09", sleepHours = 7.25)
         repository.upsertTotalCalories("2026-07-09", calories = 2100.0)
-        repository.upsertHeartPoints("2026-07-09", heartPoints = 18.0)
         repository.upsertDistance("2026-07-09", distanceKm = 5.6)
         repository.upsertWeight("2026-07-09", weightKg = 72.4)
 
@@ -50,7 +49,6 @@ class HealthMetricsRepositoryTest {
         assertTrue(metric?.stepsSynced == true)
         assertEquals(7.25, metric?.sleepHours ?: 0.0, 0.001)
         assertEquals(2100.0, metric?.totalCalories ?: 0.0, 0.001)
-        assertEquals(18.0, metric?.heartPoints ?: 0.0, 0.001)
         assertEquals(5.6, metric?.distanceKm ?: 0.0, 0.001)
         assertEquals(72.4, metric?.weightKg ?: 0.0, 0.001)
     }
@@ -79,6 +77,35 @@ class HealthMetricsRepositoryTest {
         assertNull(repository.getMetric("2026-01-01"))
         assertFalse(repository.getMetricsBetween("2026-07-08", "2026-07-09").isEmpty())
         assertEquals(2, repository.getMetricsBetween("2026-07-08", "2026-07-09").size)
+    }
+
+    @Test
+    fun replaceAll_replacesHealthHistoryIncludingWeightAndCalories() = runBlocking {
+        repository.upsertSteps("2026-07-08", 7000L)
+        repository.upsertWeight("2026-07-08", 71.5)
+
+        val restored = listOf(
+            DailyHealthMetricEntity(
+                date = "2026-07-09",
+                steps = 8200L,
+                sleepHours = 7.5,
+                activeCalories = 430.0,
+                totalCalories = 2180.0,
+                weightKg = 70.8
+            )
+        )
+        database.dailyHealthMetricDao().replaceAll(restored)
+
+        val metrics = database.dailyHealthMetricDao().getAllMetrics()
+        assertEquals(listOf("2026-07-09"), metrics.map { it.date })
+        assertEquals(8200L, metrics.single().steps)
+        assertEquals(7.5, metrics.single().sleepHours ?: 0.0, 0.001)
+        assertEquals(430.0, metrics.single().activeCalories ?: 0.0, 0.001)
+        assertEquals(2180.0, metrics.single().totalCalories ?: 0.0, 0.001)
+        assertEquals(70.8, metrics.single().weightKg ?: 0.0, 0.001)
+
+        database.dailyHealthMetricDao().replaceAll(emptyList())
+        assertTrue(database.dailyHealthMetricDao().getAllMetrics().isEmpty())
     }
 }
 

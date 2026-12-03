@@ -4,13 +4,14 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="@color/m3_surface_container">
+    android:background="@color/bgPage">
 
     <com.google.android.material.appbar.AppBarLayout
         android:id="@+id/appBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="?attr/colorSurface">
+        android:background="@color/m3_premium_surface"
+        app:elevation="0dp">
 
         <androidx.appcompat.widget.Toolbar
             android:id="@+id/toolbar"
@@ -130,7 +131,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:layout_marginBottom="16dp"
-                android:text="These limits are separate from the meal-entry cap above.\n• Base AI Quota: 2 network calls per category per day.\n• Replacement Credit: Deleting a meal grants 1 replacement AI token for that category today.\n• Zero Token Cost: Adding meals previously saved in local memory uses offline cache at 0 token cost."
+                android:text="These permanent allowances are separate for each calendar date and meal category. Up to 9 fresh estimates are allowed per category/date: 2 for initial meal additions, 1 for a replacement meal, and up to 6 edits (2 edits for each of up to 3 meal entries used across the date). This is up to 36 fixed estimates across all four categories for one date. Editing a past or future meal uses that meal date's allowance; unused requests never move to another date and do not expire. Deleting a meal uses no AI request and does not restore an addition, replacement, or estimate allowance. A locally cached estimate uses no AI request; requesting a fresh estimate does."
                 android:textColor="@color/textPrimary"
                 android:textSize="13sp"
                 android:lineSpacingExtra="3dp" />
@@ -148,7 +149,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:layout_marginBottom="16dp"
-                android:text="• AI Fields (Name, Details, Category): Capped at 2 lifetime edits per meal.\n• Unlimited Updates: Adjusting meal time or toggling reminders does NOT consume edit attempts."
+                android:text="• AI Fields (Name, Details, Category, or requesting a fresh estimate): Capped at 2 lifetime edits per meal.\n• Unlimited Updates: Adjusting meal time or toggling reminders does NOT consume edit attempts."
                 android:textColor="@color/textPrimary"
                 android:textSize="13sp"
                 android:lineSpacingExtra="3dp" />
@@ -156,7 +157,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="5. Overnight Off-Peak Batch Queue"
+                android:text="5. Automatic Retry Schedule &amp; Batch Queue"
                 android:textColor="@color/healthNutrition"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -166,7 +167,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:layout_marginBottom="16dp"
-                android:text="When temporary network or server delays occur after 3 immediate retries, meals are queued for overnight estimation (12 AM–6 AM) and processed 1 by 1 sequentially."
+                android:text="When temporary network or server errors occur on an initial estimate, the meal is queued for automatic retries at 30 minutes, 45 minutes, and 1 hour, followed by overnight and morning retry windows at 12 AM, 2 AM, 6 AM, and 8 AM. Queued meals are processed sequentially (up to 4 due meals per background run)."
                 android:textColor="@color/textPrimary"
                 android:textSize="13sp"
                 android:lineSpacingExtra="3dp" />
@@ -174,7 +175,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="6. Refined 3-Day Discipline Streak Rewards"
+                android:text="6. Automatic Estimate Retries"
                 android:textColor="@color/healthNutrition"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -184,7 +185,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:layout_marginBottom="16dp"
-                android:text="• Primary Category Rule: Days count toward a streak ONLY IF at least 1 Breakfast, Lunch, or Dinner is logged. Empty days are ignored.\n• Edit Streak Reward: 3 qualifying days with 0 edits unlocks +1 bonus edit per meal for 3 days.\n• Delete Streak Reward: 3 qualifying days with 0 deletes unlocks +1 extra delete-replacement credit per category for 3 days.\n• Automatic Lapse: Bonus rewards automatically lapse on Day 4."
+                android:text="Failed estimates use a separate automatic retry allowance of up to 8 retries per category and meal date. Automatic retries do not consume your 9 manual estimate allowances."
                 android:textColor="@color/textPrimary"
                 android:textSize="13sp"
                 android:lineSpacingExtra="3dp" />
@@ -214,15 +215,16 @@
         android:id="@+id/cardAcknowledge"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:padding="16dp"
-        app:cardElevation="8dp"
-        app:cardBackgroundColor="?attr/colorSurface">
+        app:cardElevation="4dp"
+        app:cardBackgroundColor="@color/cardBg"
+        app:strokeColor="@color/cardStroke"
+        app:strokeWidth="1dp">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="12dp">
+            android:padding="14dp">
 
             <CheckBox
                 android:id="@+id/cbAcknowledgePolicy"
@@ -232,13 +234,16 @@
                 android:textColor="@color/textPrimary"
                 android:textSize="12sp" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnAcknowledgePolicy"
                 android:layout_width="match_parent"
                 android:layout_height="48dp"
                 android:layout_marginTop="8dp"
                 android:text="Acknowledge"
-                android:backgroundTint="@color/healthNutrition"
+                android:textAllCaps="false"
+                android:textStyle="bold"
+                app:cornerRadius="12dp"
+                app:backgroundTint="@color/nutritionHeaderBg"
                 android:textColor="@android:color/white"
                 android:enabled="false" />
 

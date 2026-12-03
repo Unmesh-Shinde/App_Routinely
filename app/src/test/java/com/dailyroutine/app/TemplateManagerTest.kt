@@ -77,6 +77,35 @@ class TemplateManagerTest {
     }
 
     @Test
+    fun applyToRange_explicitResolutionReplacesConflictingAppliedRangeMarker() {
+        templates += MealTemplate("first", "First", 2, mutableMapOf(0 to mutableListOf(Meal(id = 1, name = "A"))))
+        templates += MealTemplate("second", "Second", 2, mutableMapOf(0 to mutableListOf(Meal(id = 2, name = "B"))))
+        ranges += AppliedTemplateRange("first", "First", "2026-06-01", "2026-06-02")
+        val saved = mutableMapOf<String, List<Meal>>()
+        val result = manager.applyToRange(
+            "second", "2026-06-02", "2026-06-03", { it.copy(id = 99) }, { saved.putAll(it) },
+            resolveRangeConflicts = true,
+            replaceConflictingRangeMarkers = true
+        )
+        assertTrue(result.applied)
+        assertEquals(listOf("second"), ranges.map { it.templateId })
+        assertEquals("2026-06-03", ranges.single().endDate)
+    }
+
+    @Test
+    fun applyToRange_keepResolutionPreservesPriorAppliedRangeMarker() {
+        templates += MealTemplate("first", "First", 1)
+        templates += MealTemplate("second", "Second", 1)
+        ranges += AppliedTemplateRange("first", "First", "2026-06-01", "2026-06-01")
+        val result = manager.applyToRange(
+            "second", "2026-06-01", "2026-06-01", { it.copy(id = 99) }, {},
+            resolveRangeConflicts = true
+        )
+        assertTrue(result.applied)
+        assertEquals(setOf("first", "second"), ranges.map { it.templateId }.toSet())
+    }
+
+    @Test
     fun renameAndDelete_keepTemplateNamesAndAppliedMarkersInSync() {
         templates += MealTemplate("meal-id", "Old name", 1)
         ranges += AppliedTemplateRange("meal-id", "Old name", "2026-05-01", "2026-05-01")

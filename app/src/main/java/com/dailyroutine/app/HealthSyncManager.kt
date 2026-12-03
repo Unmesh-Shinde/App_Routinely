@@ -59,6 +59,7 @@ class HealthSyncManager(private val context: Context) {
             }
             val hasStepsPerm = healthConnectConnected && granted.contains(HealthPermission.getReadPermission(StepsRecord::class))
             val hasDistPerm = healthConnectConnected && granted.contains(HealthPermission.getReadPermission(DistanceRecord::class))
+            val hasWeightPerm = healthConnectConnected && granted.contains(HealthPermission.getReadPermission(WeightRecord::class))
             val hasActiveCalPerm = healthConnectConnected && granted.contains(HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class))
             val hasTotalCalPerm = healthConnectConnected && granted.contains(HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class))
             val hasSleepPerm = healthConnectConnected && granted.contains(HealthPermission.getReadPermission(SleepSessionRecord::class))
@@ -77,6 +78,7 @@ class HealthSyncManager(private val context: Context) {
                 val steps = hcm.readStepsWithFallback(startOfToday, now)
                 if (steps != null) {
                     editor.putString("steps_count", "%,d".format(steps))
+                    hdm.markWellnessMetricSynced(todayKey, isSteps = true)
                 }
 
                 if (hasDistPerm) {
@@ -115,6 +117,7 @@ class HealthSyncManager(private val context: Context) {
                 if (sessions != null) {
                     val totalDurationMin = sleepMinutesWithin(sessions, startOfToday, now)
                     editor.putString("sleep_hours", "${totalDurationMin / 60}h ${totalDurationMin % 60}m")
+                    hdm.markWellnessMetricSynced(todayKey, isSteps = false)
                     roomWriter.upsertMetric(date = todayKey, sleepHours = totalDurationMin / 60.0, source = "health_connect:$healthSourceIdentity")
                 } else metricReadHadFailures = true
             }
@@ -142,6 +145,29 @@ class HealthSyncManager(private val context: Context) {
             // Optimization: Fetch the metrics we already have in Room to identify gaps.
             val startDate = todayDate.minusDays(historyRange.last.toLong()).toString()
             val existingMetrics = roomWriter.repository.getMetricsMap(startDate, todayDate.toString())
+
+            if (hasWeightPerm && (shouldSyncSteps || shouldSyncSleep)) {
+                val weightRecords = hcm.readWeightRecordsOrNull(
+                    todayDate.minusDays(historyRange.last.toLong()).atStartOfDay(zoneId).toInstant(),
+                    todayDate.plusDays(1).atStartOfDay(zoneId).toInstant()
+                )
+                if (weightRecords == null) {
+                    metricReadHadFailures = true
+                } else {
+                    weightRecords
+                        .groupBy { it.time.atZone(zoneId).toLocalDate().toString() }
+                        .forEach { (dateKey, records) ->
+                            val latest = records.maxByOrNull { it.time } ?: return@forEach
+                            val weightKg = latest.weight.inKilograms
+                            hdm.saveWeight(dateKey, weightKg)
+                            roomWriter.upsertMetric(
+                                date = dateKey,
+                                weightKg = weightKg,
+                                source = "health_connect:$healthSourceIdentity"
+                            )
+                        }
+                }
+            }
 
             for (i in historyRange) {
                 val date = todayDate.minusDays(i.toLong())
@@ -175,6 +201,7 @@ class HealthSyncManager(private val context: Context) {
                         val historicalSteps = hcm.readStepsWithFallback(dayStart, dayEnd)
                         if (historicalSteps != null) {
                             hdm.saveHistoricalSteps(dateKey, historicalSteps)
+                            hdm.markWellnessMetricSynced(dateKey, isSteps = true)
                             roomWriter.upsertMetric(date = dateKey, steps = historicalSteps, stepsSynced = true, source = "health_connect:$healthSourceIdentity")
                         } else {
                             stepHistoryHadReadFailures = true
@@ -218,6 +245,7 @@ class HealthSyncManager(private val context: Context) {
                         if (sessions != null) {
                             val mins = sleepMinutesWithin(sessions, dayStart, dayEnd)
                             hdm.saveHistoricalSleep(dateKey, mins / 60.0)
+                            hdm.markWellnessMetricSynced(dateKey, isSteps = false)
                             roomWriter.upsertMetric(date = dateKey, sleepHours = mins / 60.0, source = "health_connect:$healthSourceIdentity")
                         } else metricReadHadFailures = true
                     }

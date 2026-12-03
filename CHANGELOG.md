@@ -2,6 +2,271 @@
 
 All notable changes to Routinely are recorded here. Entries are newest first.
 
+## 2026-11-30
+
+### Move Health Connect Status Dot Next to Connection Status Label
+- **By:** Gemini in Android Studio (Antigravity)
+- Repositioned `ivHealthSyncDot` in `activity_main.xml` from the left of the `Health Connect` header to directly before `tvHealthSyncStatus` inside a right-aligned horizontal status container so the green/grey/red indicator dot sits immediately next to the `Connected` / `Not connected` status label. Added ordering assertions in `DashboardAndFeaturePolishTest`.
+- Verification: Focused suite (`UiResourceContractsTest`, `UiPaletteResourcesTest`, `FeatureTourActivityTest`, `DashboardAndFeaturePolishTest`, `SettingsPinVisibilityTest`, `NutritionPdfExporterTest`, `NutritionRetryPolicyTest`) passed (57/57) and `:app:assembleDebug` passed; `tools/verify-changelog.ps1` and `git diff --check` run after this update.
+
+### Give View App Guide Buttons a Distinct Accent Border in Light and Dark Modes
+- **By:** Gemini in Android Studio (Antigravity)
+- Updated `btnViewAppGuide` in `activity_profile.xml` and `btnSettingsViewAppGuide` in `activity_settings.xml` from subtle `@color/cardStroke` / `@color/textPrimary` styling to `@color/healthWalking` (`#2196F3` light / `#64B5F6` dark) for stroke, text, and icon tint so the `View App Guide` button has a crisp, distinct border alongside `Fair Use Policy` and `Download Policy` in both light and dark modes. Added layout contract assertions in `DashboardAndFeaturePolishTest`.
+- Verification: Focused suite (`UiResourceContractsTest`, `UiPaletteResourcesTest`, `FeatureTourActivityTest`, `DashboardAndFeaturePolishTest`, `SettingsPinVisibilityTest`, `NutritionPdfExporterTest`, `NutritionRetryPolicyTest`) passed (57/57) and `:app:assembleDebug` passed; `tools/verify-changelog.ps1` and `git diff --check` run after this update.
+
+### Fix Fair Use Policy Dark Mode, Button Ordering, Download Policy PDF Icon, and Policy Content Discrepancies
+- **By:** Gemini in Android Studio (Antigravity)
+- Fixed dark-mode unreadability in `activity_nutrition_policy.xml` and `values-night/colors.xml` by replacing the un-themed `@color/m3_surface_container` background with `@color/bgPage`, adding dark `m3_surface_container` / `m3_surface_container_high` tokens, updating the bottom acknowledgment card to `@color/cardBg` / `@color/cardStroke`, and styling `btnAcknowledgePolicy` (`MaterialButton`) with contrast-safe enabled/disabled colors in `NutritionPolicyActivity`. Swapped `Fair Use Policy` and `View App Guide` positions in both `activity_profile.xml` and `activity_settings.xml`, created a tintable PDF document icon (`ic_pdf.xml`), renamed the download action to `Download Policy` with `@drawable/ic_pdf` (including the `NutritionPolicyActivity` toolbar icon), and reconciled policy content discrepancies across `activity_nutrition_policy.xml`, `NutritionPdfExporter.kt`, and `DietPlanActivity.kt` (added missing Section 6 in PDF export, updated Section 5 retry schedule to 30m/45m/1h + 12 AM/2 AM/6 AM/8 AM windows with up to 4 due meals per run, documented the 8-retry category/date budget, and removed stale grammar phrasing). Expanded `DashboardAndFeaturePolishTest` with dark-mode `NutritionPolicyActivity` and layout/PDF parity checks.
+- Verification: Focused suite (`UiResourceContractsTest`, `UiPaletteResourcesTest`, `FeatureTourActivityTest`, `DashboardAndFeaturePolishTest`, `SettingsPinVisibilityTest`, `NutritionPdfExporterTest`, `NutritionRetryPolicyTest`) passed (57/57) and `:app:assembleDebug` passed; `tools/verify-changelog.ps1` and `git diff --check` run after this update.
+
+### Group View App Guide With Fair Use Policy in Settings and Profile
+- **By:** Gemini in Android Studio (Antigravity)
+- Added a combined `App Guide & Fair Use Policy` card (`cardGuideAndPolicy`) to `activity_settings.xml` and wired it in `SettingsActivity` with `View App Guide` (`FeatureTourActivity`), `Fair Use Policy` (`NutritionPolicyActivity`), `Download PDF` (`NutritionPdfExporter`), and a live `tvSettingsPolicyAckChip` acknowledgment indicator refreshed in `onResume`. Updated `cardNutritionPolicy` in `activity_profile.xml` and `ProfileActivity` to `App Guide & Fair Use Policy`, added `btnViewAppGuide` (`FeatureTourActivity`), and renamed `btnViewNutritionPolicy` from `View Guide` to `Fair Use Policy` while keeping the initial first-run tour before permissions and the first-time `DietPlanActivity` policy gate intact. Added Robolectric and layout contract tests in `DashboardAndFeaturePolishTest`.
+- Verification: Focused suite (`UiResourceContractsTest`, `UiPaletteResourcesTest`, `FeatureTourActivityTest`, `DashboardAndFeaturePolishTest`, `SettingsPinVisibilityTest`) passed (49/49) and `:app:assembleDebug` passed; `tools/verify-changelog.ps1` and `git diff --check` run after this update.
+
+### Expand Robolectric UI Behavior Tests for Dashboard Rings, Weight Donut, Grouped Reminders, and Tour Swipes
+- **By:** Gemini in Android Studio (Antigravity)
+- Expanded `DashboardAndFeaturePolishTest` with Robolectric activity tests covering `HomeDashboardUpdater` goal rings (`progressSteps`, `progressSleep`, `progressWater`) and Health Connect sync status/dot updates in `MainActivity`, live slider interaction and Canvas drawing on `WeightMixRingView` in `WellnessScoreActivity`, and empty-state illustration plus time-of-day section grouping in `RemindersActivity`. Added swipe left/right and active dot-width indicator assertions to `FeatureTourActivityTest`.
+- Verification: Focused suite (`UiResourceContractsTest`, `UiPaletteResourcesTest`, `FeatureTourActivityTest`, `DashboardAndFeaturePolishTest`) passed (46/46); `tools/verify-changelog.ps1` and `git diff --check` run after this update.
+
+### Implement Dashboard Icon Badges, Progress Rings, Weight Mix Donut, Grouped Reminders, Health Connect Status Card, and Smooth Tour Transitions
+- **By:** Gemini in Android Studio (Antigravity)
+- Added tinted rounded icon backdrops (`bg_dash_badge_nutrition`, `bg_dash_badge_workout`, `bg_dash_badge_weight`, `bg_circle_walking`, `bg_circle_sleep`, `bg_circle_water`) across the home dashboard cards in `activity_main.xml`. Added circular goal progress rings around the Steps (`progressSteps`), Sleep (`progressSleep`), and Hydration (`progressWater`) icons and updated them in `HomeDashboardUpdater`. Added the `cardHealthSyncStatus` summary header with live connection indicator dot and last-sync formatter (`HomeSyncStatusFormatter`) above `btnHealthSync` and `btnSyncLogs`. Created `WeightMixRingView` and wired live 4-factor segmented donut visualization and legend percentages into `WellnessScoreActivity` / `activity_wellness_score.xml`. Updated `ReminderAdapter` with `ReminderGrouping` time-of-day section headers (`Morning`, `Afternoon`, `Evening`, `Night`, `Interval Reminders`) and replaced the raw emoji empty state in `activity_reminders.xml` with a layered vector illustration. Added directional slide, badge scale, and dot width animations to `FeatureTourActivity`, plus unit and contract coverage in `DashboardAndFeaturePolishTest` and `FeatureTourActivityTest`.
+- Verification: Focused suite (`UiResourceContractsTest`, `UiPaletteResourcesTest`, `FeatureTourActivityTest`, `DashboardAndFeaturePolishTest`) passed (42/42) and `:app:assembleDebug` passed; full `:app:testDebugUnitTest` passed 249/250 (the single unrelated pre-existing failure in `HealthSyncIntegrationTest.performSync_readsHealthConnectWeightHistoryIntoRoom` is due to Mockito/Byte Buddy on Java 25). `tools/verify-changelog.ps1` and `git diff --check` run after this update.
+
+### Align Feature Tour Slides With Selected Onboarding Concepts and Existing Drawables
+- **By:** Gemini in Android Studio (Antigravity)
+- Updated `FeatureTourActivity` to adopt the four relevant onboarding pillars (Tasks & Reminders, Workouts & Movement, Meals & Hydration, and Health Connect Sync & Insights) while removing exaggerated or removed claims (VitalFlow branding, Streak Rewards, Heart Rate/Live Wearables, Smart Lists, Adaptive Plans, Plate Builder). Replaced static mini-badges with per-slide drawables from `res/drawable`, preserved the full-color `ic_food_fruit_bowl` illustration, added dark-mode surface support and highlight chips, and migrated back navigation to `OnBackPressedCallback`. Enabled `testOptions.unitTests.includeAndroidResources` in `app/build.gradle`, added `app/src/test/resources/robolectric.properties` (`application=android.app.Application`), and updated `FeatureTourActivityTest` to verify slide drawables, non-exaggerated copy, and SDK 30 inset behavior.
+- Verification: `:app:testDebugUnitTest --tests com.dailyroutine.app.FeatureTourActivityTest` passed (3/3), `:app:assembleDebug` passed, and full `:app:testDebugUnitTest` passed 243/244 tests (the single unrelated failure in `HealthSyncIntegrationTest.performSync_readsHealthConnectWeightHistoryIntoRoom` is due to Mockito ByteBuddy not supporting Java 25 without experimental flag); `tools/verify-changelog.ps1` and `git diff --check` pending.
+
+### Keep Feature Tour Controls Within Screen Insets
+- **By:** Codex (GPT-6)
+- Enabled edge-to-edge layout and applied system-bar plus display-cutout insets to the tour container, keeping top and bottom controls clear of device UI. Added a Robolectric assertion for safe padding.
+- Verification: `tools/verify-changelog.ps1` and `git diff --check` passed. Android tests remain unrun because the configured Android Gradle Plugin 9.5.3 is unavailable from the sandboxed repositories.
+
+### Add First-Run Feature Tour Tests
+- **By:** Codex (GPT-6)
+- Added Robolectric coverage for illustrated slide rendering, forward/back navigation, completion, skip behavior, and persisted show-once state.
+- Verification: `tools/verify-changelog.ps1` and `git diff --check` passed. The focused Android test could not run: the wrapper download is blocked, and invoking the locally cached Gradle 9.9.1 directly fails because the configured Android Gradle Plugin 9.5.3 is unavailable from the sandboxed repositories.
+
+### Add First-Run Illustrated Feature Tour
+- **By:** Codex (GPT-6)
+- Added a four-slide illustrated introduction after the user's first sign-in, covering routines and reminders, meal planning, workouts, and wellness tracking. Users can swipe through, skip, or finish the tour; completion is saved locally so it appears once.
+- Verification: `tools/verify-changelog.ps1` passed. Android Kotlin compilation could not run because the Gradle 9.9.1 distribution was not cached and the sandbox denied the wrapper's network connection.
+
+## 2026-11-26
+
+### Formalize Google Drive Backup Messages and Resolve Android Test Failures
+- **By:** Codex (GPT-6)
+- Replaced temporary OAuth diagnostic text with consistent user-facing backup/restore guidance and extracted Drive messages into a testable helper. Added Drive backup discovery and message coverage. Fixed the previously failing Android tests by using Robolectric for JSON parsing, stabilizing resource-based UI checks, matching wellness-score expectations to configured weights, and testing PIN masking without AppCompat activity initialization.
+- Verification: Full Android unit suite passed (241 tests); `tools/verify-changelog.ps1` and `git diff --check` passed.
+
+### Surface Google Authorization Errors from Canceled Results
+- **By:** Codex (GPT-6)
+- When Android returns a canceled Google authorization result with an Intent, Routinely now asks Google Identity to decode the response and shows its status code/message when available. This replaces the generic canceled-only diagnostic.
+- Verification: `:app:assembleDebug`, changelog validation, and `git diff --check` passed. A connected-device Logcat capture confirmed Google Play Services launched `AuthorizationActivity`, which became invisible within roughly 300 ms.
+
+### Make Google Drive Authorization Result Diagnosable
+- **By:** Codex (GPT-6)
+- Replaced transient Drive-flow toasts with persistent result dialogs and an on-screen status in Settings. Authorization cancellation or missing result data now reports that no operation ran and includes the Android result code and whether response data was returned. Backup, discovery, and restore failures display the returned error details.
+- Verification: `:app:testDebugUnitTest --tests com.dailyroutine.app.GoogleDriveBackupManagerTest` and `:app:assembleDebug` passed. Changelog validation and `git diff --check` passed. Live Google sign-in/Drive behavior still requires device verification.
+
+### Correct Verification Results for Local-First Migration
+- **By:** Codex (GPT-6)
+- Correction to the verification status recorded below: the focused Android Room/backup/health-sync suites completed successfully, and the debug APK build succeeded. The full test run completed with 238 tests and 9 failures: 3 `GeminiClientNutritionParsingTest` cases, `SettingsPinVisibilityTest`, 4 `UiResourceContractsTest` cases, and `WellnessScoreManagerTest`.
+- Verification: Cloudflare Vitest passed (16 tests), TypeScript typecheck passed, changelog validation passed, `git diff --check` passed, and edited XML resources parsed successfully. Live Google OAuth/Drive was not exercised.
+
+### Finish Local-First Records, Fixed Quotas, and Health Metric Changes
+- **By:** Codex (GPT-6)
+- Moved meal and workout records to Room as the local source of truth and added migration of existing local plans/drafts. Removed streak rewards and active Cloudflare meal storage routes/D1 binding; fixed quota enforcement remains date/category keyed. Added Health Connect weight history to Room sync and removed Heart Points from active UI, permissions, and calorie calculations while documenting the future dashboard extension point. Completed private Google Drive archive/restore coverage for Room plan and health records.
+- Verification: Focused Android Room/backup/health-sync suite passed (32 tests); `assembleDebug` succeeded; Cloudflare Vitest passed (16 tests), `npx tsc --noEmit` passed. Full Android suite ran 238 tests with 9 failures in existing Gemini nutrition parsing, app-lock/UI resource contracts, dashboard icon/label contracts, and wellness-score tests. Changelog validation and final diff checks pending. Live Google OAuth/Drive was not exercised. Historical Cloudflare migration files remain because auto-review rejected deleting the entire migrations directory; active D1 routes and binding are removed.
+
+### Add Manual Google Drive Backup and Restore
+- **By:** Codex (GPT-6)
+- Added a user-triggered Google Drive backup and restore flow using the app-private Drive data area. The versioned compressed archive includes meal/workout calendars and templates, workout and wellness preferences, health preferences and progress, and all Room health metric rows including weight, steps, sleep, and calories. Restore replaces the selected local data, while Android Auto Backup and device transfer explicitly exclude these same records and the Room database.
+- Verification: Added Room replacement coverage for restored health history. XML resources parsed successfully; changelog validation and `git diff --check` passed. The targeted Android test command was attempted, but Gradle 9.9.1 was not cached and the sandbox denied the wrapper download, so tests could not run.
+
+## 2026-11-24
+
+### Close Meal Quota and Migration Audit Gaps
+- **By:** Codex (GPT-6)
+- Keep reward replacement writes out of permanent addition/replacement counters; derive add versus replacement estimate buckets from backend date/category slot history; avoid reserving requests when Gemini is not configured; and refund fixed/reward allowance reservations when no Gemini upstream request is sent. Prevent blocked manual quota attempts from being saved for automatic retry. Corrected date-keyed quota and deletion guidance in the policy, first-run guide, and PDF export. Added backend and Android quota coverage.
+- Verification: Cloudflare Vitest passed (47 tests), TypeScript typecheck passed, focused Android PlanManager/template/streak/retry tests and meal-edit UI contract tests passed, and changelog validation plus `git diff --check` passed. The full `UiResourceContractsTest` class was also attempted; 4 unrelated app-lock, health-sync, and dashboard contract tests failed.
+
+## 2026-11-23
+
+### Include Replacement Meal Edits in the Daily AI Allowance
+- **By:** Codex (GPT-6)
+- Superseded the earlier 7-request cap with 9 per category/date: two initial meal estimates, one replacement estimate, and up to two edits for each of the three meal instances. This allows up to 36 fixed requests across four categories. Matched Android and Cloudflare limits, retained the one-replacement cap, and keyed Durable Object per-meal edit usage by date so each date keeps its own allowance.
+- Verification: Cloudflare Vitest passed (43 tests), TypeScript typecheck passed, focused Android PlanManager quota tests passed, and changelog validation plus `git diff --check` passed.
+
+### Derive Streak Actions from Backend Operation History
+- **By:** Codex (GPT-6)
+- Stop accepting client-asserted edit/delete flags for streaks. Cloudflare derives those flags from completed meal operations for the user's date, and Android streak events now contain only the date and timezone.
+- Verification: Cloudflare Vitest passed (43 tests), TypeScript typecheck passed, focused Android Gemini retry/streak worker tests passed, and changelog validation plus `git diff --check` passed.
+
+### Verify Streak Activity Against Saved Backend Meals
+- **By:** Codex (GPT-6)
+- Changed Android streak events to send only the meal date and edit/delete flags. Cloudflare now loads that user's saved D1 meal day and derives the revision and primary-meal status itself, ignoring client-supplied meal lists or revision claims.
+- Verification: Cloudflare Vitest passed (42 tests), TypeScript typecheck passed, focused Android PlanManager/Gemini retry/streak worker tests passed, and changelog validation plus `git diff --check` passed.
+
+### Preserve Legacy Date-Keyed AI Usage During Bootstrap
+- **By:** Codex (GPT-6)
+- Carry local per-date/category AI totals and add/edit/replacement counts into the Cloudflare Durable Object when a meal day is first bootstrapped. Re-seed idempotently from D1 on snapshot reads if a prior bootstrap was interrupted, and bootstrap quota-only dates even when their meals were all deleted. Keep legacy add/replacement slot counters separate from estimate counters.
+- Verification: Cloudflare Vitest passed (41 tests), TypeScript typecheck passed, focused Android PlanManager/Gemini retry/streak worker tests passed, D1 schema was unchanged (local migrations remain applied through 0006), and changelog validation plus `git diff --check` passed.
+
+### Align Fixed AI Meal Quotas with the Agreed Allowance
+- **By:** Codex (GPT-6)
+- Set the permanent manual estimate ceiling to 7 per category/date: 2 meal additions, 4 edits (two per meal across the two meal slots), and 1 replacement. Matched Android local prechecks and Cloudflare enforcement, and capped the separate streak edit estimate bucket at one request per eligible meal, up to two per category/date. Added Cloudflare tests for the seven-request split and per-meal reward limits, plus Android coverage for the four-edit bucket.
+- Verification: Cloudflare Vitest passed (40 tests), TypeScript typecheck passed, focused Android PlanManager/Gemini retry/streak worker tests passed, local D1 migrations through 0006 applied, and changelog validation plus `git diff --check` passed. Correction: the preceding reward-entry verification line said its handoff checks were pending; those checks completed and passed.
+
+### Enforce Temporary Streak Rewards on Meal Writes
+- **By:** Codex (GPT-6)
+- Added backend checks for streak-granted UI allowances. A third nutrition edit now requires an active backend edit reward and can be used once per meal; an extra replacement meal requires an active delete reward and can be used once per date/category. Added backend preflight checks so an already-spent reward slot does not consume another AI request, and surfaced reward-specific save failures in the Android meal UI. Added D1 migration 0006 for separate bonus quota buckets.
+- Verification: Cloudflare Vitest passed (38 tests), TypeScript typecheck passed, and local D1 migration 0006 applied. Android Kotlin compilation passed, but focused Android tests could not complete because Maven Central returned HTTP 429 while downloading a Robolectric runtime dependency. Changelog validation and `git diff --check` pending.
+
+### Enforce Meal Edit Allowances at the Backend Boundary
+- **By:** Codex (GPT-6)
+- Made D1 edit enforcement match the UI's nutrition-edit semantics: time and reminder changes do not consume a nutrition edit, while nutrition-affecting changes must advance the per-meal edit count. The server now rejects estimate-data changes that skip that count, protects meal identity/system fields during edit, prevents category moves from exceeding two active meals, and preflights fresh AI edit requests against the authoritative meal and saved allowance.
+- Verification: Cloudflare backend Vitest passed (35 tests) and TypeScript typecheck passed. Android tests were not rerun because this slice changes backend validation only. Changelog validation and `git diff --check` passed.
+
+### Synchronize Meal Templates and Retry State with the Backend
+- **By:** Codex (GPT-6)
+- Added backend persistence and synchronization for meal templates and applied date ranges, including an atomic multi-day template-apply operation with replace/keep conflict handling. Future template meals remain blocked from estimation, editing, and deletion until their date arrives. Overnight automatic retries now reload the authoritative day and persist retry outcomes through revision-checked backend writes. Preserved local water-summary entries while syncing meal snapshots.
+- Verification: Cloudflare backend Vitest passed (30 tests), TypeScript typecheck passed, and local D1 migrations 0001–0005 applied. Android focused PlanManager, Gemini retry metadata, and meal-streak worker tests passed. Full Android suite completed 235 tests with 14 failures in nutrition parsing (3), health data/sync (5), PIN/UI contracts (5), and wellness scoring (1); results are recorded in the Gradle report. Changelog validation and `git diff --check` passed.
+
+### Route Android Meal Saves Through the Backend
+- **By:** Codex (GPT-6)
+- Added authenticated Android snapshot and revision-safe write calls for normal meal add, edit, delete, cached estimate, and template estimate result updates. The local meal cache changes only after backend confirmation; offline or rejected changes remain separate local drafts. Existing local meal days bootstrap to D1 only when no remote day exists. Manual water-summary entries remain local. Added distinct persistent meal-slot and replacement counters so cached/template additions do not count as fresh AI estimates.
+- Verification: Local D1 migration 0003 applied; backend Vitest passed (24 tests) and TypeScript typecheck passed. Android Kotlin compilation passed; focused `PlanManagerTest` and `GeminiClientRetryMetadataTest` passed. The full Android suite completed with 14 failures in existing nutrition parsing, Health Connect, PIN/UI contract, and wellness-score cases; none were in the focused meal cache/draft tests. `git diff --check` and changelog validation passed.
+
+### Add Revision-Safe Meal Day Writes
+- **By:** Codex (GPT-6)
+- Added a non-production D1 binding placeholder and migration schema for user-scoped meal days, templates, applied ranges, date/category quotas, per-meal edits, idempotent operations, and streak records; added authenticated snapshot reads and revision-checked meal day writes with add, edit, delete, replacement, and idempotency enforcement. The placeholder is local-test-only until a non-production D1 database is provisioned.
+- Verification: Local Wrangler D1 migrations 0001 and 0002 applied successfully; backend Vitest passed (22 tests); TypeScript typecheck, changelog validation, and `git diff --check` passed. Wrangler emitted an environment warning because it cannot write its user-level log under `C:\Users\TESTRIG\.wrangler\logs`; the local migrations and test suite still completed successfully.
+
+### Close Meal Quota, Template Conflict, and Streak Gaps
+- **By:** Codex (GPT-6)
+- Blocked bulk deletion of future template meals; unified meal-entry and applied-template-range conflicts under replace/keep/cancel resolution; enforced two fresh manual AI edits per meal in the backend across category/date changes; replaced client-asserted streak flags with backend evaluation of submitted meal snapshots; and queued streak activity through retrying WorkManager work.
+- Verification: Backend Vitest passed (18 tests), backend TypeScript typecheck passed, and focused Android PlanManager, TemplateManager, Gemini request metadata, and WorkManager streak-delivery tests passed. Changelog validator and `git diff --check` passed.
+
+### Verify Temporary Reward Windows on the Backend
+- **By:** Codex (GPT-6)
+- Send the streak reward's start/end dates and IANA timezone with reward requests; record per-user primary-meal/edit/delete activity server-side, grant streak rewards after three clean qualifying days, reject reward requests without an active server grant, and expire grants after three days. Added backend streak and date-window tests and fixed a future-template dialog date reference found during Android compilation.
+- Verification: Backend Vitest passed (16 tests), TypeScript typecheck passed, and changelog validator passed. Android `PlanManagerTest` passed. The combined UI contract suite has four unrelated failures in app-lock PIN assertions, Health Connect manifest path, home health-sync label, and dashboard icon contract.
+
+## 2026-11-20
+
+### Key Meal Estimate Budgets to Meal Dates
+- **By:** Codex (GPT-6)
+- Added backend and Android date/category keyed estimate reservations, separated manual estimates from automatic retry reservations, preserved date-keyed retry history, linked template copies to template origin, removed delete-based restoration of estimate units, and blocked edits/deletes on future template meals with an explanatory notice, added replace-existing versus keep-and-fit template conflict handling with a meal/date list, and added separate expiring streak edit and replacement request buckets enforced in Android and the backend.
+- Verification: Backend Vitest suite passed (13 tests), TypeScript typecheck passed, and `git diff --check` plus changelog validator passed. Android unit tests could not start because Gradle 9.9 needed a network download blocked by the sandbox. Added Android regression cases for date quota, template conflict resolution, and separate streak reward buckets.
+
+## 2026-11-20
+
+### Expand Meal Estimate Regression Coverage
+- **By:** Codex (GPT-6)
+- Require an exact normalized description match before learned nutrition reuse and cover ingredient/preparation edits, quantity and unit changes, forced cache bypass, edit dismissal, retry queuing, missing sleep copy, and the Configure action.
+- Verification: Focused `CalorieEstimatorLearnedStoreTest` and meal/sleep UI contract tests passed; `git diff --check` and the changelog validator passed.
+
+## 2026-11-20
+
+### Dismiss Meal Editor Before Nutrition Fetch
+- **By:** Codex (GPT-6)
+- Close the meal editor immediately after an estimate request is accepted, continue fetching and updating in the background, and save the edited meal with a scheduled retry if a late daily-limit response occurs.
+- Verification: Focused meal cache and UI contract tests passed; `git diff --check` and the changelog validator passed. The broader UI contract suite still has five unrelated pre-existing failures.
+
+## 2026-11-20
+
+### Make Meal Re-estimation Explicit and Safer
+- **By:** Codex (GPT-6)
+- Added a force-fresh estimate option for meal edits, clarified when cache reuse occurs, made cached/fresh outcomes visible, preserved edit form contents when the category request limit blocks estimation, and prevented time-only edits from being rejected by meal category caps. Tightened learned cache matching to reject changed quantities and measurement units.
+- Verification: Focused `CalorieEstimatorLearnedStoreTest` and the two new meal-edit UI contract tests passed. `git diff --check` and the changelog validator passed. The full `UiResourceContractsTest` run had five failures in unrelated pre-existing UI/resource contracts.
+
+## 2026-11-20
+
+### Invalidate Meal Nutrition Cache on Quantity Changes
+- **By:** Codex (GPT-6)
+- Require numeric quantities in a supplied meal description to match before reusing learned nutrition, so edits such as 150 g to 100 g trigger a fresh estimate.
+- Verification: `powershell -ExecutionPolicy Bypass -File tools/verify-changelog.ps1` and `git diff --check` passed; tests not run.
+
+## 2026-11-20
+
+### Re-estimate Meal Nutrition After Description Edits
+- **By:** Codex (GPT-6)
+- Prevented learned title-only nutrition entries from satisfying lookups when a meal description is supplied, so edited details can proceed to a fresh estimate instead of silently reusing old nutrition.
+- Verification: `powershell -ExecutionPolicy Bypass -File tools/verify-changelog.ps1` and `git diff --check` passed; tests not run.
+
+## 2026-11-20
+
+### Rename Habit Breakdown Action
+- **By:** Codex (GPT-6)
+- Renamed the daily habit score popup action to “Configure.”
+- Verification: `powershell -ExecutionPolicy Bypass -File tools/verify-changelog.ps1` and `git diff --check` passed; tests not run.
+
+## 2026-11-20
+
+### Clarify Missing Sleep in Daily Habit Breakdown
+- **By:** Codex (GPT-6)
+- Show “No sleep data available · not scored” in the daily habit score popup when sleep has not synced for the day; successfully synced zero sleep remains a scored value.
+- Verification: `powershell -ExecutionPolicy Bypass -File tools/verify-changelog.ps1` and `git diff --check` passed; tests not run.
+
+## 2026-11-18
+
+### Improve Daily Habit Score Breakdown Dialog
+- **By:** Codex (GPT-6)
+- Renamed the breakdown action to “Adjust Weightage.” The popup now always lists all four factors, marks unplanned or unsynced items as not scored, emphasizes factor names in bold, increases detail text to 16sp, and uses a wider responsive dialog.
+- Verification: `powershell -ExecutionPolicy Bypass -File tools/verify-changelog.ps1` and `git diff --check` passed; Android tests not run.
+
+## 2026-11-18
+
+### Rename Meal Name Field to Meal Title
+- **By:** Codex (GPT-6)
+- Changed the add/edit meal field label to “Meal Title” and replaced the example-food placeholder with “Enter a title for this meal,” matching the neutral instruction style of the description field.
+- Verification: `powershell -ExecutionPolicy Bypass -File tools/verify-changelog.ps1` and `git diff --check` passed; tests not run.
+
+## 2026-11-18
+
+### Fix Add Meal Dialog Reminder Visibility
+- **By:** Codex (GPT-6)
+- Wrapped the meal form in a ScrollView and moved Set Reminder directly below meal category so it remains reachable on shorter screens and while the dialog content is constrained. Replaced the lengthy caution paragraph with concise, lower-emphasis nutrition guidance.
+- Verification: `powershell -ExecutionPolicy Bypass -File tools/verify-changelog.ps1` and `git diff --check` passed. Android tests not run.
+
+## 2026-11-18
+
+### Restore Weight Settings Access from Daily Habit Score
+- **By:** Codex (GPT-6)
+- Added an Adjust weights action to the score breakdown so users can still open the existing habit weight configuration after tapping the home card. Rephrased the score explanation and increased small home-card copy from 10sp to 11–12sp.
+- Verification: `powershell -ExecutionPolicy Bypass -File tools/verify-changelog.ps1` and `git diff --check` passed. Android tests not rerun; the Gradle wrapper download remains blocked by network permissions.
+
+## 2026-11-18
+
+### Expand Daily Habit Score Regression Coverage
+- **By:** Codex (GPT-6)
+- Added calculation tests for sync availability, zero values, bounded completion, invalid sleep/goals, zero weights, date-scoped health sync markers, and score-history clearing. Added UI contract coverage for freshness messaging and the factor breakdown.
+- Verification: Focused `:app:testDebugUnitTest --tests com.dailyroutine.app.WellnessScoreManagerTest --tests com.dailyroutine.app.UiResourceContractsTest` could not start because Gradle 9.9 was not cached and the wrapper download was blocked by network permissions (`SocketException: Permission denied`). `powershell -ExecutionPolicy Bypass -File tools/verify-changelog.ps1` and `git diff --check` passed.
+
+## 2026-11-18
+
+### Require Successful Health Sync for Wellness Factors
+- **By:** Codex (GPT-6)
+- Added per-date successful-sync markers for steps and sleep. Daily Habit Score now excludes health factors until that day's corresponding Health Connect read succeeds; the breakdown explains when data is waiting for sync. Valid synced zero values remain measurable.
+- Verification: `powershell -ExecutionPolicy Bypass -File tools/verify-changelog.ps1` passed; `git diff --check` passed. Build/tests not run (not requested).
+
+## 2026-11-18
+
+### Add Daily Habit Score Breakdown
+- **By:** Codex (GPT-6)
+- Made the score card tappable to show per-factor progress and clarify that it represents tracked habit completion rather than overall health.
+- Verification: `powershell -ExecutionPolicy Bypass -File tools/verify-changelog.ps1` passed; `git diff --check` passed. Build/tests not run (not requested).
+
+## 2026-11-18
+
+### Clarify Daily Habit Score and Handle Missing Data
+- **By:** Codex (GPT-6)
+- Renamed the home and history score section to Daily Habit Score, explained that it reflects tracked habits, and displayed factor coverage. Missing scores are no longer stored as zero; unavailable health data is excluded while a connected zero-step day counts as zero progress. Score inputs and step goals are bounded/validated.
+- Verification: `powershell -ExecutionPolicy Bypass -File tools/verify-changelog.ps1` passed; `git diff --check` passed. Build/tests not run (not requested). Existing historical scores remain snapshots and are not backfilled from late-arriving data.
+
 ## 2026-11-17
 
 ### Cover Meal Template Category Cap Enforcement

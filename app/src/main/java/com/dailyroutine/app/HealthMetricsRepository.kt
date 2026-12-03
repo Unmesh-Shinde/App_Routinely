@@ -22,7 +22,6 @@ class HealthMetricsRepository(private val dao: DailyHealthMetricDao) {
         sleepHours: Double? = null,
         activeCalories: Double? = null,
         totalCalories: Double? = null,
-        heartPoints: Double? = null,
         distanceKm: Double? = null,
         weightKg: Double? = null,
         source: String? = null,
@@ -43,9 +42,6 @@ class HealthMetricsRepository(private val dao: DailyHealthMetricDao) {
             totalCalories = totalCalories,
             totalCaloriesSyncStatus = if (totalCalories != null) "SYNCED" else "UNKNOWN",
             totalCaloriesSource = if (totalCalories != null) source else null,
-            heartPoints = heartPoints,
-            heartPointsSyncStatus = if (heartPoints != null) "SYNCED" else "UNKNOWN",
-            heartPointsSource = if (heartPoints != null) source else null,
             distanceKm = distanceKm,
             distanceKmSyncStatus = if (distanceKm != null) "SYNCED" else "UNKNOWN",
             distanceKmSource = if (distanceKm != null) source else null,
@@ -75,10 +71,6 @@ class HealthMetricsRepository(private val dao: DailyHealthMetricDao) {
 
     suspend fun upsertTotalCalories(date: String, calories: Double): DailyHealthMetricEntity {
         return upsertMetric(date = date, totalCalories = calories)
-    }
-
-    suspend fun upsertHeartPoints(date: String, heartPoints: Double): DailyHealthMetricEntity {
-        return upsertMetric(date = date, heartPoints = heartPoints)
     }
 
     suspend fun upsertDistance(date: String, distanceKm: Double): DailyHealthMetricEntity {

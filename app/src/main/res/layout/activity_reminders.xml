@@ -18,7 +18,7 @@
             android:layout_width="match_parent"
             android:layout_height="?attr/actionBarSize"
             app:titleTextColor="@color/textPrimary"
-            app:title="@string/app_name"
+            app:title="Reminders"
             app:navigationIcon="?attr/homeAsUpIndicator"
             app:navigationIconTint="@color/textPrimary"/>
 
@@ -46,11 +46,48 @@
         android:padding="32dp"
         app:layout_behavior="@string/appbar_scrolling_view_behavior">
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="⏰"
-            android:textSize="72sp"/>
+        <FrameLayout
+            android:id="@+id/emptyIllustrationCard"
+            android:layout_width="132dp"
+            android:layout_height="132dp"
+            android:background="@drawable/bg_dash_badge_reminder">
+
+            <ImageView
+                android:layout_width="84dp"
+                android:layout_height="84dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_circle_reminders"
+                android:contentDescription="@null"
+                android:padding="20dp"
+                app:srcCompat="@drawable/ic_alarm"
+                app:tint="@color/iconReminder" />
+
+            <ImageView
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="10dp"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_circle_water"
+                android:contentDescription="@null"
+                android:elevation="2dp"
+                android:padding="7dp"
+                app:srcCompat="@drawable/ic_water"
+                app:tint="@color/iconHydration" />
+
+            <ImageView
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:layout_gravity="bottom|start"
+                android:layout_marginStart="10dp"
+                android:layout_marginBottom="10dp"
+                android:background="@drawable/bg_circle_diet"
+                android:contentDescription="@null"
+                android:elevation="2dp"
+                android:padding="7dp"
+                app:srcCompat="@drawable/ic_meal"
+                app:tint="@color/iconNutrition" />
+        </FrameLayout>
 
         <TextView
             android:layout_width="wrap_content"

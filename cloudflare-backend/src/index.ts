@@ -33,7 +33,7 @@ export default {
 			if (security instanceof Response) {
 				return security;
 			}
-			return handleMealCalories(request, env, security.uid);
+			return _handleMealCalories(request, env, security.uid);
 		}
 
 		if (url.pathname === "/v1/ai/workout-met") {
@@ -80,12 +80,14 @@ const jwksCache = new Map<string, CachedJwkSet>();
 type ApiErrorScope = "firebase" | "project" | "key" | "key_model" | "model" | "meal_input" | "request" | "provider" | "location" | "user_budget";
 
 type BudgetRequest =
-	| { action: "reserve_retry"; uid: string; category: string; day: string; limit: number }
+	| { action: "reserve_retry"; uid: string; category: string; day: string; limit: number; kind?: string; kindLimit?: number }
+	| { action: "reserve_manual"; uid: string; category: string; day: string; kind: string; limit: number; kindLimit: number; mealId?: string; perMealLimit?: number }
+	| { action: "release_manual"; uid: string; category: string; day: string; kind: string; mealId?: string }
 	| { action: "reserve_provider_attempt"; day: string; limit: number }
 	| { action: "is_pair_exhausted"; day: string; pairId: string }
 	| { action: "mark_pair_exhausted"; day: string; pairId: string };
 
-type BudgetResponse = { allowed: boolean; used?: number };
+type BudgetResponse = { allowed: boolean; used?: number; actualKind?: string };
 
 /** SQLite-backed, single-writer quotas shared across Worker isolates. */
 export class NutritionBudgetDurableObject extends DurableObject<Env> {
@@ -96,6 +98,18 @@ export class NutritionBudgetDurableObject extends DurableObject<Env> {
 				uid TEXT NOT NULL, category TEXT NOT NULL, day TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0,
 				PRIMARY KEY (uid, category, day)
 			);
+			CREATE TABLE IF NOT EXISTS manual_budget (
+				uid TEXT NOT NULL, category TEXT NOT NULL, day TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY (uid, category, day)
+			);
+			CREATE TABLE IF NOT EXISTS manual_kind_budget (
+				uid TEXT NOT NULL, category TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY (uid, category, day, kind)
+			);
+			CREATE TABLE IF NOT EXISTS manual_meal_edit_budget_v2 (
+				uid TEXT NOT NULL, meal_id TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY (uid, meal_id)
+			);
 			CREATE TABLE IF NOT EXISTS provider_budget (
 				day TEXT PRIMARY KEY, used INTEGER NOT NULL DEFAULT 0
 			);
@@ -103,7 +117,13 @@ export class NutritionBudgetDurableObject extends DurableObject<Env> {
 				day TEXT NOT NULL, pair_id TEXT NOT NULL, PRIMARY KEY (day, pair_id)
 			);
 		`);
-		this.ctx.storage.sql.exec("DELETE FROM retry_budget WHERE day < date('now', '-45 days')");
+		// Retire temporary streak/reward state left by older non-production deployments.
+		this.ctx.storage.sql.exec("DROP TABLE IF EXISTS streak_activity");
+		this.ctx.storage.sql.exec("DROP TABLE IF EXISTS streak_meal_state");
+		this.ctx.storage.sql.exec("DROP TABLE IF EXISTS streak_reward_grants");
+		this.ctx.storage.sql.exec("DROP TABLE IF EXISTS bonus_budget");
+		this.ctx.storage.sql.exec("DROP TABLE IF EXISTS bonus_meal_edit_budget");
+		// Date-keyed meal allowances never expire.
 		this.ctx.storage.sql.exec("DELETE FROM provider_budget WHERE day < date('now', '-45 days')");
 		this.ctx.storage.sql.exec("DELETE FROM exhausted_pairs WHERE day < date('now', '-45 days')");
 	}
@@ -129,6 +149,61 @@ export class NutritionBudgetDurableObject extends DurableObject<Env> {
 					input.uid, input.category, input.day,
 				);
 				return { allowed: true, used: used + 1 };
+			}
+			if (input.action === "reserve_manual") {
+				const row = this.ctx.storage.sql.exec<{ used: number }>(
+					"SELECT used FROM manual_budget WHERE uid = ? AND category = ? AND day = ?",
+					input.uid, input.category, input.day,
+				).toArray()[0];
+				const used = row?.used ?? 0;
+				let effectiveKind = input.kind;
+				let kindRow = this.ctx.storage.sql.exec<{ used: number }>(
+					"SELECT used FROM manual_kind_budget WHERE uid = ? AND category = ? AND day = ? AND kind = ?",
+					input.uid, input.category, input.day, effectiveKind,
+				).toArray()[0];
+				if (effectiveKind === "add" && (kindRow?.used ?? 0) >= 2) {
+					effectiveKind = "replacement";
+					kindRow = this.ctx.storage.sql.exec<{ used: number }>(
+						"SELECT used FROM manual_kind_budget WHERE uid = ? AND category = ? AND day = ? AND kind = ?",
+						input.uid, input.category, input.day, effectiveKind,
+					).toArray()[0];
+				}
+				const kindUsed = kindRow?.used ?? 0;
+				const kindLimit = effectiveKind === "add" ? 2 : effectiveKind === "replacement" ? 1 : effectiveKind === "edit" ? 6 : 0;
+				const mealRow = input.kind === "edit" && input.mealId ? this.ctx.storage.sql.exec<{ used: number }>(
+					"SELECT used FROM manual_meal_edit_budget_v2 WHERE uid = ? AND meal_id = ?",
+					input.uid, input.mealId,
+				).toArray()[0] : undefined;
+				const mealUsed = mealRow?.used ?? 0;
+				if (used >= 9 || kindLimit === 0 || kindUsed >= kindLimit || (effectiveKind === "edit" && mealUsed >= 2)) return { allowed: false, used };
+				this.ctx.storage.sql.exec(
+					"INSERT INTO manual_budget (uid, category, day, used) VALUES (?, ?, ?, 1) ON CONFLICT(uid, category, day) DO UPDATE SET used = used + 1",
+					input.uid, input.category, input.day,
+				);
+				this.ctx.storage.sql.exec(
+					"INSERT INTO manual_kind_budget (uid, category, day, kind, used) VALUES (?, ?, ?, ?, 1) ON CONFLICT(uid, category, day, kind) DO UPDATE SET used = used + 1",
+					input.uid, input.category, input.day, effectiveKind,
+				);
+				if (effectiveKind === "edit" && input.mealId) this.ctx.storage.sql.exec(
+					"INSERT INTO manual_meal_edit_budget_v2 (uid, meal_id, used) VALUES (?, ?, 1) ON CONFLICT(uid, meal_id) DO UPDATE SET used = used + 1",
+					input.uid, input.mealId,
+				);
+				return { allowed: true, used: used + 1, actualKind: effectiveKind };
+			}
+			if (input.action === "release_manual") {
+				this.ctx.storage.sql.exec(
+					"UPDATE manual_budget SET used = used - 1 WHERE uid = ? AND category = ? AND day = ? AND used > 0",
+					input.uid, input.category, input.day,
+				);
+				this.ctx.storage.sql.exec(
+					"UPDATE manual_kind_budget SET used = used - 1 WHERE uid = ? AND category = ? AND day = ? AND kind = ? AND used > 0",
+					input.uid, input.category, input.day, input.kind,
+				);
+				if (input.kind === "edit" && input.mealId) this.ctx.storage.sql.exec(
+					"UPDATE manual_meal_edit_budget_v2 SET used = used - 1 WHERE uid = ? AND meal_id = ? AND used > 0",
+					input.uid, input.mealId,
+				);
+				return { allowed: true };
 			}
 			if (input.action === "reserve_provider_attempt") {
 				const row = this.ctx.storage.sql.exec<{ used: number }>(
@@ -169,6 +244,16 @@ async function budgetRequest(env: Env, input: BudgetRequest): Promise<BudgetResp
 	return response.json<BudgetResponse>();
 }
 
+function isCalendarDate(value: string): boolean {
+	if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+	const date = new Date(`${value}T00:00:00Z`);
+	return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function validTimeZone(value: unknown): value is string {
+	return typeof value === "string" && value.length > 0 && value.length <= 64 && _getDateInTimeZone(new Date(), value) !== null;
+}
+
 async function sha256Hex(value: string): Promise<string> {
 	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
 	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -180,6 +265,17 @@ function getProviderQuotaDate(): string {
 
 export function _getUtcDate(date = new Date()): string {
 	return date.toISOString().slice(0, 10);
+}
+
+export function _getDateInTimeZone(date: Date, timeZone: string): string | null {
+	try {
+		const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+			timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+		}).formatToParts(date).map((part) => [part.type, part.value]));
+		return `${parts.year}-${parts.month}-${parts.day}`;
+	} catch {
+		return null;
+	}
 }
 
 export function _getNextUtcMidnight(now = Date.now()): number {
@@ -440,14 +536,9 @@ export function _getGeminiApiKeys(env: Record<string, string | undefined>): Gemi
 	return availableKeys;
 }
 
-async function handleMealCalories(request: Request, env: Env, uid: string): Promise<Response> {
+export async function _handleMealCalories(request: Request, env: Env, uid: string): Promise<Response> {
 	if (request.method !== "POST") {
 		return apiErrorResponse("method_not_allowed", 405, { scope: "request" });
-	}
-
-	const apiKeys = _getGeminiApiKeys(env as unknown as Record<string, string | undefined>);
-	if (apiKeys.length === 0) {
-		return apiErrorResponse("ai_provider_not_configured", 503, { scope: "project" });
 	}
 
 	let payload: {
@@ -455,6 +546,10 @@ async function handleMealCalories(request: Request, env: Env, uid: string): Prom
 		description?: unknown;
 		request_kind?: unknown;
 		meal_category?: unknown;
+		meal_date?: unknown;
+		operation_kind?: unknown;
+		meal_id?: unknown;
+		meal_timezone?: unknown;
 	};
 	try {
 		payload = await request.json();
@@ -468,32 +563,35 @@ async function handleMealCalories(request: Request, env: Env, uid: string): Prom
 		return apiErrorResponse("invalid_request", 400, { scope: "meal_input" });
 	}
 
-	if (payload.request_kind === "automatic_retry") {
+	let pendingQuotaRelease: BudgetRequest | undefined;
+	if (payload.request_kind === "automatic_retry" || payload.request_kind === "user_initiated") {
+		const isAutomatic = payload.request_kind === "automatic_retry";
 		const category = typeof payload.meal_category === "string" ? payload.meal_category.trim().toLowerCase() : "";
-		if (!/^[a-z][a-z0-9 _-]{0,31}$/.test(category)) {
-			return apiErrorResponse("invalid_retry_category", 400, { scope: "request" });
-		}
+		const mealDate = typeof payload.meal_date === "string" ? payload.meal_date : "";
+		if (!["breakfast", "lunch", "dinner", "snack"].includes(category)) return apiErrorResponse("invalid_retry_category", 400, { scope: "request" });
+		if (!/^\d{4}-\d{2}-\d{2}$/.test(mealDate) || Number.isNaN(Date.parse(`${mealDate}T00:00:00Z`))) return apiErrorResponse("invalid_meal_date", 400, { scope: "request" });
+		const operationKind = typeof payload.operation_kind === "string" ? payload.operation_kind : "edit";
+		if (!["add", "edit", "replacement"].includes(operationKind)) return apiErrorResponse("invalid_operation_kind", 400, { scope: "request" });
+		const mealId = Number.isSafeInteger(payload.meal_id) && Number(payload.meal_id) > 0 ? `${mealDate}:${Number(payload.meal_id)}` : undefined;
+		if (!isAutomatic && operationKind === "edit" && !mealId) return apiErrorResponse("meal_id_required", 400, { scope: "request" });
+		if (_getGeminiApiKeys(env as unknown as Record<string, string | undefined>).length === 0) return apiErrorResponse("ai_provider_not_configured", 503, { scope: "project" });
 		try {
-			const reservation = await budgetRequest(env, {
-				action: "reserve_retry",
-				uid: await sha256Hex(uid),
-				category,
-				day: _getUtcDate(),
-				limit: 8,
+			const budgetUid = await sha256Hex(uid);
+			const reservationInput: BudgetRequest = isAutomatic
+				? { action: "reserve_retry", uid: budgetUid, category, day: mealDate, limit: 8 }
+				: { action: "reserve_manual", uid: budgetUid, category, day: mealDate, kind: operationKind, limit: 9, kindLimit: operationKind === "add" ? 2 : operationKind === "replacement" ? 1 : 6, mealId, perMealLimit: 2 };
+			const reservation = await budgetRequest(env, reservationInput);
+			if (!reservation.allowed) return apiErrorResponse(isAutomatic ? "ai_retry_budget_exhausted" : "ai_daily_limit_reached", 429, {
+				scope: "user_budget", retryable: isAutomatic,
+				message: isAutomatic ? `The automatic estimate retry allowance for ${category} on ${mealDate} has been reached. The meal remains queued.` : `The user-initiated estimate allowance for ${category} on ${mealDate} has been reached.`,
 			});
-			if (!reservation.allowed) {
-				return apiErrorResponse("ai_retry_budget_exhausted", 429, {
-					scope: "user_budget",
-					retryable: true,
-					message: `The automatic estimate retry allowance for ${category} has been reached for today. The meal remains queued.`,
-					retryAt: _getNextUtcMidnight(),
-				});
-			}
+			if (!isAutomatic) pendingQuotaRelease = { action: "release_manual", uid: budgetUid, category, day: mealDate, kind: reservation.actualKind ?? operationKind, mealId };
 		} catch (error) {
-			console.error("Could not reserve the automatic retry budget", error);
+			console.error("Could not reserve the estimate allowance", error);
 			return apiErrorResponse("ai_budget_unavailable", 503, { scope: "project", retryable: true, retryAt: Date.now() + 30 * 60_000 });
 		}
 	}
+	const apiKeys = _getGeminiApiKeys(env as unknown as Record<string, string | undefined>);
 
 	const prompt = createMealNutritionPrompt(title, description);
 	void uid;
@@ -595,6 +693,13 @@ async function handleMealCalories(request: Request, env: Env, uid: string): Prom
 	};
 
 	const upstreamResult = await _callGemini(prompt, env, mealSchema);
+	if (upstreamResult.attempts.length === 0 && pendingQuotaRelease) {
+		try {
+			await budgetRequest(env, pendingQuotaRelease);
+		} catch (error) {
+			console.error("Could not release an estimate allowance when no upstream request was sent", error);
+		}
+	}
 
 	if (!upstreamResult.ok) {
 		if (upstreamResult.rawText === "ai_budget_unavailable") {
@@ -608,6 +713,13 @@ async function handleMealCalories(request: Request, env: Env, uid: string): Prom
 				retryable: true,
 				message: "The nutrition service has reached its daily provider request limit. The meal remains queued.",
 				retryAt: upstreamResult.retryAt,
+			});
+		}
+		if (upstreamResult.attempts.length === 0) {
+			return apiErrorResponse("ai_provider_unavailable", 503, {
+				scope: "project", retryable: true,
+				message: "No Gemini estimate request was sent because all provider routes are temporarily unavailable. The meal remains queued for a later retry.",
+				retryAt: Date.now() + 30 * 60_000,
 			});
 		}
 		const error = providerErrorDetails(upstreamResult.status, upstreamResult.rawText);

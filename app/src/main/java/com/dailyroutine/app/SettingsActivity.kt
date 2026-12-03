@@ -2,8 +2,10 @@
 
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import android.text.Html
 import android.text.InputFilter
 import android.text.InputType
@@ -16,15 +18,25 @@ import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.switchmaterial.SwitchMaterial
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 class SettingsActivity : AppCompatActivity() {
 	private lateinit var switchAppLock: SwitchMaterial
@@ -34,6 +46,33 @@ class SettingsActivity : AppCompatActivity() {
 	private lateinit var btnChangePin: MaterialButton
 	private lateinit var btnClearLoggedLists: MaterialButton
 	private lateinit var btnClearDataAndCache: MaterialButton
+	private lateinit var btnBackupToDrive: MaterialButton
+	private lateinit var btnRestoreFromDrive: MaterialButton
+	private lateinit var tvDriveBackupStatus: TextView
+	private var pendingDriveAction: DriveAction? = null
+	private val driveAuthorizationLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+		if (result.resultCode != RESULT_OK || result.data == null) {
+			pendingDriveAction = null
+			setDriveButtonsEnabled(true)
+			showDriveResult(
+				GoogleDriveBackupMessages.authorizationIncompleteTitle,
+				GoogleDriveBackupMessages.authorizationIncompleteMessage
+			)
+			return@registerForActivityResult
+		}
+		try {
+			val token = Identity.getAuthorizationClient(this)
+				.getAuthorizationResultFromIntent(result.data!!).accessToken
+			if (token.isNullOrBlank()) throw IllegalStateException(GoogleDriveBackupMessages.authorizationUnavailableMessage)
+			continueDriveAction(token)
+		} catch (error: Exception) {
+			pendingDriveAction = null
+			setDriveButtonsEnabled(true)
+			showDriveResult(GoogleDriveBackupMessages.authorizationIncompleteTitle, GoogleDriveBackupMessages.authorizationUnavailableMessage)
+		}
+	}
+
+	private enum class DriveAction { BACKUP, RESTORE }
 
 	private class PinMaskTransformationMethod : ReplacementTransformationMethod() {
 		override fun getOriginal(): CharArray = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9')
@@ -60,11 +99,214 @@ class SettingsActivity : AppCompatActivity() {
 		btnChangePin = findViewById(R.id.btnChangePin)
 		btnClearLoggedLists = findViewById(R.id.btnClearLoggedLists)
 		btnClearDataAndCache = findViewById(R.id.btnClearDataAndCache)
+		btnBackupToDrive = findViewById(R.id.btnBackupToDrive)
+		btnRestoreFromDrive = findViewById(R.id.btnRestoreFromDrive)
+		tvDriveBackupStatus = findViewById(R.id.tvDriveBackupStatus)
 
 		setupThemeSettings()
 		setupLockSettings()
 		setupClearData()
+		setupDriveBackup()
+		setupGuideAndPolicy()
 		updateLockSummary()
+	}
+
+	override fun onResume() {
+		super.onResume()
+		updatePolicyAckChip()
+	}
+
+	private fun setupGuideAndPolicy() {
+		findViewById<View>(R.id.btnSettingsViewAppGuide).setOnClickListener {
+			startActivity(Intent(this, FeatureTourActivity::class.java))
+		}
+		findViewById<View>(R.id.btnSettingsViewNutritionPolicy).setOnClickListener {
+			startActivity(Intent(this, NutritionPolicyActivity::class.java))
+		}
+		findViewById<View>(R.id.btnSettingsDownloadNutritionPdf).setOnClickListener {
+			val file = NutritionPdfExporter.generatePdf(this)
+			if (file != null && file.exists()) {
+				Toast.makeText(this, "Downloaded to Downloads folder: ${file.name}", Toast.LENGTH_LONG).show()
+			} else {
+				Toast.makeText(this, "Failed to download PDF. Please try again.", Toast.LENGTH_SHORT).show()
+			}
+		}
+		updatePolicyAckChip()
+	}
+
+	private fun updatePolicyAckChip() {
+		val tvChip = findViewById<TextView>(R.id.tvSettingsPolicyAckChip) ?: return
+		val isAck = UserSettingsStore.hasAcknowledgedNutritionPolicy(this)
+		if (isAck) {
+			tvChip.text = "✓ Acknowledged"
+			tvChip.setTextColor(ContextCompat.getColor(this, R.color.healthNutrition))
+		} else {
+			tvChip.text = "⚠️ Unacknowledged"
+			tvChip.setTextColor(ContextCompat.getColor(this, R.color.calorieStatusOrange))
+		}
+	}
+
+	private fun setupDriveBackup() {
+		tvDriveBackupStatus.text = GoogleDriveBackupMessages.idleStatus
+		btnBackupToDrive.setOnClickListener {
+			AlertDialog.Builder(this)
+				.setTitle(GoogleDriveBackupMessages.backupConfirmationTitle)
+				.setMessage(GoogleDriveBackupMessages.backupConfirmationMessage)
+				.setPositiveButton("Continue") { _, _ -> requestDriveAccess(DriveAction.BACKUP) }
+				.setNegativeButton("Cancel", null)
+				.show()
+		}
+		btnRestoreFromDrive.setOnClickListener {
+			AlertDialog.Builder(this)
+				.setTitle(GoogleDriveBackupMessages.restoreSearchTitle)
+				.setMessage(GoogleDriveBackupMessages.restoreSearchMessage)
+				.setPositiveButton("Search backups") { _, _ -> requestDriveAccess(DriveAction.RESTORE) }
+				.setNegativeButton("Cancel", null)
+				.show()
+		}
+	}
+
+	private fun requestDriveAccess(action: DriveAction) {
+		pendingDriveAction = action
+		setDriveButtonsEnabled(false)
+		setDriveStatus(GoogleDriveBackupMessages.connectingStatus)
+		val request = AuthorizationRequest.builder()
+			.setRequestedScopes(listOf(Scope(GoogleDriveBackupManager.DRIVE_APPDATA_SCOPE)))
+			.build()
+		Identity.getAuthorizationClient(this).authorize(request)
+			.addOnSuccessListener { result ->
+				if (result.hasResolution()) {
+					try {
+						driveAuthorizationLauncher.launch(IntentSenderRequest.Builder(result.pendingIntent!!).build())
+					} catch (error: Exception) {
+						pendingDriveAction = null
+						setDriveButtonsEnabled(true)
+						showDriveResult(GoogleDriveBackupMessages.authorizationIncompleteTitle, GoogleDriveBackupMessages.authorizationUnavailableMessage)
+					}
+				} else {
+					val token = result.accessToken
+					if (token.isNullOrBlank()) {
+						pendingDriveAction = null
+						setDriveButtonsEnabled(true)
+						showDriveResult(GoogleDriveBackupMessages.authorizationIncompleteTitle, GoogleDriveBackupMessages.authorizationUnavailableMessage)
+					} else continueDriveAction(token)
+				}
+			}
+			.addOnFailureListener { error ->
+				pendingDriveAction = null
+				setDriveButtonsEnabled(true)
+				showDriveResult(GoogleDriveBackupMessages.authorizationIncompleteTitle, GoogleDriveBackupMessages.authorizationUnavailableMessage)
+			}
+	}
+
+	private fun continueDriveAction(accessToken: String) {
+		when (pendingDriveAction) {
+			DriveAction.BACKUP -> runDriveBackup(accessToken)
+			DriveAction.RESTORE -> findDriveBackups(accessToken)
+			null -> Unit
+		}
+	}
+
+	private fun runDriveBackup(accessToken: String) {
+		pendingDriveAction = null
+		setDriveStatus(GoogleDriveBackupMessages.backupInProgressStatus)
+		lifecycleScope.launch {
+			try {
+				val backup = GoogleDriveBackupManager(this@SettingsActivity).createBackup(accessToken)
+				showDriveResult(
+					GoogleDriveBackupMessages.backupSuccessTitle,
+					GoogleDriveBackupMessages.backupSaved(formatBackupDate(backup.modifiedTime), formatBytes(backup.sizeBytes))
+				)
+			} catch (error: Exception) {
+				showDriveFailure(GoogleDriveBackupMessages.backupFailureTitle, DriveBackupOperation.BACKUP, error)
+			} finally {
+				setDriveButtonsEnabled(true)
+			}
+		}
+	}
+
+	private fun findDriveBackups(accessToken: String) {
+		pendingDriveAction = null
+		setDriveStatus(GoogleDriveBackupMessages.searchInProgressStatus)
+		lifecycleScope.launch {
+			try {
+				val backups = GoogleDriveBackupManager(this@SettingsActivity).findBackups(accessToken)
+				if (backups.isEmpty()) {
+					setDriveStatus(GoogleDriveBackupMessages.noBackupMessage)
+					showDriveResult(GoogleDriveBackupMessages.noBackupTitle, GoogleDriveBackupMessages.noBackupMessage)
+				} else {
+					setDriveStatus(GoogleDriveBackupMessages.backupsFound(backups.size))
+					val labels = backups.map { backup -> "${formatBackupDate(backup.modifiedTime)} · ${formatBytes(backup.sizeBytes)}" }.toTypedArray()
+					AlertDialog.Builder(this@SettingsActivity)
+						.setTitle("Choose a backup")
+						.setItems(labels) { _, index -> confirmRestore(accessToken, backups[index]) }
+						.setNegativeButton("Cancel", null)
+						.show()
+				}
+			} catch (error: Exception) {
+				showDriveFailure(GoogleDriveBackupMessages.searchFailureTitle, DriveBackupOperation.SEARCH, error)
+			} finally {
+				setDriveButtonsEnabled(true)
+			}
+		}
+	}
+
+	private fun confirmRestore(accessToken: String, backup: DriveMealBackup) {
+		AlertDialog.Builder(this)
+			.setTitle(GoogleDriveBackupMessages.restoreConfirmationTitle)
+			.setMessage(GoogleDriveBackupMessages.restoreConfirmation(formatBackupDate(backup.modifiedTime)))
+			.setPositiveButton("Restore") { _, _ -> runDriveRestore(accessToken, backup) }
+			.setNegativeButton("Cancel", null)
+			.show()
+	}
+
+	private fun runDriveRestore(accessToken: String, backup: DriveMealBackup) {
+		setDriveStatus(GoogleDriveBackupMessages.restoreInProgressStatus)
+		lifecycleScope.launch {
+			try {
+				GoogleDriveBackupManager(this@SettingsActivity).restoreBackup(accessToken, backup)
+				showDriveResult(GoogleDriveBackupMessages.restoreSuccessTitle, GoogleDriveBackupMessages.restoreSuccessMessage)
+			} catch (error: Exception) {
+				showDriveFailure(GoogleDriveBackupMessages.restoreFailureTitle, DriveBackupOperation.RESTORE, error)
+			} finally {
+				setDriveButtonsEnabled(true)
+			}
+		}
+	}
+
+	private fun setDriveButtonsEnabled(enabled: Boolean) {
+		btnBackupToDrive.isEnabled = enabled
+		btnRestoreFromDrive.isEnabled = enabled
+	}
+
+	private fun setDriveStatus(message: String) {
+		tvDriveBackupStatus.text = message
+	}
+
+	private fun showDriveResult(title: String, message: String) {
+		setDriveStatus(message)
+		if (!isFinishing && !isDestroyed) {
+			AlertDialog.Builder(this)
+				.setTitle(title)
+				.setMessage(message)
+				.setPositiveButton("OK", null)
+				.show()
+		}
+	}
+
+	private fun showDriveFailure(title: String, operation: DriveBackupOperation, error: Throwable) {
+		showDriveResult(title, GoogleDriveBackupMessages.operationFailure(operation, error.message))
+	}
+
+	private fun formatBackupDate(value: String): String = runCatching {
+		DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a", Locale.getDefault())
+			.withZone(ZoneId.systemDefault()).format(Instant.parse(value))
+	}.getOrDefault(value)
+
+	private fun formatBytes(bytes: Long): String = when {
+		bytes < 1024 -> "$bytes B"
+		bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+		else -> "${bytes / (1024 * 1024)} MB"
 	}
 
 	private fun setupClearData() {
@@ -172,7 +414,7 @@ class SettingsActivity : AppCompatActivity() {
 			getSharedPreferences("HealthBackfillPrefs", MODE_PRIVATE).edit().clear().apply()
 
 			CoroutineScope(Dispatchers.IO).launch {
-				RoutinelyDatabase.getInstance(this@SettingsActivity).clearAllTables()
+                RoutinelyDatabase.getInstance(this@SettingsActivity).dailyHealthMetricDao().deleteAll()
 				withContext(Dispatchers.Main) {
 					val message = if (includeCache) "Selected data & AI cache cleared successfully." else "Selected logged lists cleared successfully."
 					Toast.makeText(this@SettingsActivity, message, Toast.LENGTH_SHORT).show()

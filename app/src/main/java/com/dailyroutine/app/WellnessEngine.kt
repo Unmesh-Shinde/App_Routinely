@@ -239,11 +239,7 @@ object WellnessEngine {
             hdm.calculateDurationMin(steps).toDouble()
         }
 
-        val heartPoints = if (isToday) hdm.getHeartPoints().toDouble() else {
-            hdm.getHistoricalHeartPoints(date)
-        }
-
-        return calculateWalkingBurnRaw(hdm, weightKg, steps, distanceKm, moveMins, heartPoints)
+        return calculateWalkingBurnRaw(hdm, weightKg, steps, distanceKm, moveMins)
     }
 
     private suspend fun calculateWalkingBurnRoom(
@@ -281,11 +277,7 @@ object WellnessEngine {
             hdm.calculateDurationMin(steps).toDouble()
         }
 
-        val heartPoints = if (isToday) hdm.getHeartPoints().toDouble() else {
-            m?.heartPoints ?: hdm.getHistoricalHeartPoints(date)
-        }
-
-        return calculateWalkingBurnRaw(hdm, weightKg, steps, distanceKm, moveMins, heartPoints)
+        return calculateWalkingBurnRaw(hdm, weightKg, steps, distanceKm, moveMins)
     }
 
     private fun calculateWalkingBurnRaw(
@@ -293,8 +285,7 @@ object WellnessEngine {
         weightKg: Double,
         steps: Int,
         distanceKm: Double,
-        moveMins: Double,
-        heartPoints: Double
+        moveMins: Double
     ): Double {
         val baseBurn = if (moveMins > 1.0 && distanceKm > 0.05) {
             val speedKmH = distanceKm / (moveMins / 60.0)
@@ -310,8 +301,8 @@ object WellnessEngine {
             0.0
         }
 
-        val heartPointsBurn = heartPoints * (weightKg / 70.0) * 4.0
-        return baseBurn + heartPointsBurn
+        // Kept as a metric-neutral seam for future Health Connect dashboard inputs.
+        return baseBurn
     }
 
     private fun calculateWorkoutBurn(context: Context, date: String, weightKg: Double): Double {
@@ -337,8 +328,8 @@ object WellnessEngine {
         val vo2 = (0.1 * speedMetersPerMin) + 3.5
         val met = vo2 / 3.5
         
-        // Clamp MET between 2.0 (slow walk) and 5.0 (brisk walk) for general walking activity
-        // higher intensity would likely be captured by Exercise records or Heart Points
+        // Clamp MET between 2.0 (slow walk) and 5.0 (brisk walk) for general walking activity.
+        // A future Health Connect metric can be evaluated separately without reusing retired Fit Heart Points.
         return met.coerceIn(2.0, 5.0)
     }
 

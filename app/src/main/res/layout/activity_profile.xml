@@ -518,7 +518,7 @@
                             style="@style/LabelText"
                             android:layout_width="0dp"
                             android:layout_weight="1"
-                            android:text="Nutrition Fair Use Policy" />
+                            android:text="App Guide &amp; Fair Use Policy" />
 
                         <TextView
                             android:id="@+id/tvPolicyAckChip"
@@ -537,32 +537,50 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="6dp"
-                        android:text="Complete guide to daily meal limits, AI tokens, overnight retries, and 3-day streak rewards."
+                        android:text="Replay the visual app walkthrough or review AI meal limits, estimates, and automatic retries."
                         android:textColor="@color/textSecondary"
                         android:textSize="12sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnViewNutritionPolicy"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:layout_marginTop="12dp"
+                        android:text="Fair Use Policy"
+                        android:textAllCaps="false"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        android:textColor="@color/primary"
+                        app:cornerRadius="12dp"
+                        app:strokeColor="@color/primary" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="horizontal"
-                        android:layout_marginTop="12dp">
+                        android:layout_marginTop="8dp">
 
                         <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnViewNutritionPolicy"
+                            android:id="@+id/btnViewAppGuide"
                             style="@style/Widget.MaterialComponents.Button.OutlinedButton"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:minHeight="48dp"
                             android:layout_weight="1"
                             android:layout_marginEnd="4dp"
-                            android:paddingHorizontal="8dp"
+                            android:paddingHorizontal="6dp"
                             android:paddingVertical="8dp"
-                            android:text="View Guide"
+                            android:text="View App Guide"
                             android:textAllCaps="false"
                             android:textSize="12sp"
-                            android:textColor="@color/textPrimary"
+                            android:textColor="@color/healthWalking"
                             app:cornerRadius="12dp"
-                            app:strokeColor="@color/cardStroke" />
+                            app:icon="@drawable/ic_task"
+                            app:iconPadding="4dp"
+                            app:iconTint="@color/healthWalking"
+                            app:strokeColor="@color/healthWalking" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnDownloadNutritionPdf"
@@ -572,15 +590,15 @@
                             android:minHeight="48dp"
                             android:layout_weight="1"
                             android:layout_marginStart="4dp"
-                            android:paddingHorizontal="8dp"
+                            android:paddingHorizontal="6dp"
                             android:paddingVertical="8dp"
-                            android:text="Download PDF"
+                            android:text="Download Policy"
                             android:textAllCaps="false"
                             android:textSize="12sp"
                             android:textColor="@color/healthNutrition"
                             app:cornerRadius="12dp"
                             app:strokeColor="@color/healthNutrition"
-                            app:icon="@drawable/ic_save"
+                            app:icon="@drawable/ic_pdf"
                             app:iconPadding="4dp"
                             app:iconTint="@color/healthNutrition" />
                     </LinearLayout>
