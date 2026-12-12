@@ -2,6 +2,13 @@
 
 All notable changes to Routinely are recorded here. Entries are newest first.
 
+## 2026-12-12
+
+### Overhaul README.md with Comprehensive Current Feature & Architecture Documentation
+- **By:** Gemini in Android Studio (Antigravity)
+- Rewrote `README.md` after auditing the current Android client (`app/src/main/java/com/dailyroutine/app/`, `AndroidManifest.xml`, `res/xml/`) and Cloudflare Worker backend (`cloudflare-backend/src/index.ts`, `wrangler.jsonc`). Documented onboarding & feature tour, animated time-of-day dashboard & sync logs, 0–10 Wellness Score customization, AI Diet Plan & personalized RDA micro/macro breakdowns, FoodIconResolver, offline caching & fuzzy matching, meal/workout templates, Nutrition Fair Use Policy & PDF export, fixed quotas (9 manual / 8 auto-retry per date/category) & overnight retry scheduler, 7-category Workout Planner & hybrid MET engine, 180-day Health Connect sync & metric trackers, hydration summary & interactive 2x2 widget, 9-category exact-alarm reminders with custom tones & Done/Snooze actions, Profile calculators & 15–180 day PDF reports, PBKDF2 PIN/Biometric App Lock, manual Google Drive `appDataFolder` backup/restore, Auto Backup exclusions, and Cloudflare Durable Object & Firebase Auth/App Check architecture while removing outdated Heart Points, Google Fit API, and nonexistent license references.
+- Verification: `powershell -ExecutionPolicy Bypass -File tools/verify-changelog.ps1` and `git diff --check` run after this update (documentation-only change; app build/tests not run).
+
 ## 2026-11-30
 
 ### Move Health Connect Status Dot Next to Connection Status Label
