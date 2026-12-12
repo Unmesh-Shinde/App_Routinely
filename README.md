@@ -203,8 +203,7 @@ App_Routinely/
 │   ├── wrangler.jsonc                       # Worker & Durable Object configuration
 │   └── package.json
 ├── docs/
-│   ├── text-input-validation-policy.md      # Shared text & numeric validation rules
-│   └── Routinely_App_Feature_Guide.html     # Printable HTML feature guide (historical reference)
+│   └── text-input-validation-policy.md      # Shared text & numeric validation rules
 ├── tools/
 │   └── verify-changelog.ps1                 # Enforces CHANGELOG.md updates on code/config/doc changes
 ├── AI_CHANGE_POLICY.md                      # Contributor & AI assistant policy
