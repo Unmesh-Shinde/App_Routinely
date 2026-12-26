@@ -4,6 +4,13 @@ All notable changes to Routinely are recorded here. Entries are newest first.
 
 ## 2026-12-26
 
+### Swipeable Large Meal Nutrition Dialog (Shared Across Nutrition & Calories)
+- **By:** Gemini in Android Studio (Antigravity)
+- Reworked `res/layout/dialog_meal_nutrition_info.xml` to pin the meal header, macro ratio card, and category filter strip above a `ViewPager2` (`vpNutrients`) so users can swipe horizontally between all 7 nutrient categories while each slide scrolls independently vertically, and replaced the tall `AlertDialog` button bar with a compact `40dp` footer (`Swipe ← → for categories` + `Close`) with tighter header spacing.
+- Slightly increased spacing and typography in `res/layout/item_nutrient_bar.xml` (`9dp` vertical padding, `14sp` labels, `8dp` progress bar).
+- Extracted `MealNutritionDialogHelper.kt` with zeroed `MaterialAlertDialogBuilder` background insets, widened/taller sizing (`96%` width capped at `640dp` × `88%` height capped at `900dp`), two-way tab/pager sync (including auto-scrolling the tab bar on swipe and unregistering `OnPageChangeCallback` on dismiss), reusing it in both `DietPlanActivity.kt` and `CaloriesActivity.kt` (removing ~380 lines of duplicated dialog code and bringing the color-coded category pills to `CaloriesActivity`).
+- Verification: `:app:assembleDebug`, `:app:testDebugUnitTest --tests com.dailyroutine.app.UiResourceContractsTest --tests com.dailyroutine.app.PersonalizedRdaCalculatorTest`, in-place install on Xiaomi `24053PY09I`, `tools/verify-changelog.ps1`, and `git diff --check` run after this update.
+
 ### Typed Numeric Meal Schema (Option B), WHO Amino Acid Targets, Lutein Alias & `% Limit` Labels
 - **By:** Gemini in Android Studio (Antigravity)
 - **Cloudflare Worker (`cloudflare-backend/src/index.ts`, `test/index.spec.ts`):** Converted `mealSchema` nested maps from free-form strings to typed numeric fields with explicit units (`vitamin_a_mcg`, `vitamin_d_mcg`, `leucine_mg`, `lycopene_mcg`, `lutein_mcg`, `omega_3_g`, etc.), dropped the 3 duplicate fields (`Saturated Fat`, `Total Sugars`, `Omega-3`) from `other_nutrients`, added `_normalizeMealNutritionResult` with single-meal upper bounds and compatibility fallback for display-label strings (keeping the Android wire contract unchanged), and cleaned `createMealNutritionPrompt` (removed stale output-example wording, listed all 9 essential amino acids in `mg`, mandated `mcg`/`mcg RAE` instead of `IU`, and added default unweighed/preparation guidance). Added 2 Vitest cases covering typed formatting, upper-bound dropping, duplicate omission, and compatibility fallback.
