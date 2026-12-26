@@ -76,3 +76,29 @@ class CalorieEstimatorTest {
         assertFalse(MealNutritionInfo().hasAnyNutrition())
     }
 }
+
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [28])
+class CalorieEstimatorCacheTest {
+
+    @Test
+    fun saveAndLookup_doesNotPoisonTitleOnlyKeyOrFuzzyMatchDifferentQuantities() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        CalorieEstimator.clearSmartCache(context)
+
+        val large = MealNutritionInfo(calories = 420, carbsG = 60.0, proteinG = 14.0, fatG = 10.0)
+        CalorieEstimator.saveLearnedMeal(context, "Dal Rice Bowl", "2 bowls with ghee", large)
+
+        // Title-only lookup must not return the 2-bowl entry.
+        assertEquals(null, CalorieEstimator.getLearnedMealNutrition(context, "Dal Rice Bowl", ""))
+        // Differing numeric quantity in description must not fuzzy match.
+        assertEquals(null, CalorieEstimator.getLearnedMealNutrition(context, "Dal Rice Bowl", "1 bowls with ghee"))
+        // Exact match succeeds.
+        assertEquals(420, CalorieEstimator.getLearnedMealNutrition(context, "Dal Rice Bowl", "2 bowls with ghee")?.calories)
+
+        // Differing numeric quantity in title must not fuzzy match even with empty description.
+        CalorieEstimator.saveLearnedMeal(context, "2 Boiled Eggs", "", MealNutritionInfo(calories = 156))
+        assertEquals(null, CalorieEstimator.getLearnedMealNutrition(context, "3 Boiled Eggs", ""))
+        assertEquals(156, CalorieEstimator.getLearnedMealNutrition(context, "2 Boiled Eggs", "")?.calories)
+    }
+}

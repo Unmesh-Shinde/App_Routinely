@@ -1123,7 +1123,7 @@ class DietPlanActivity : AppCompatActivity() {
                         nextNutritionRetryAt = 0L,
                         nutritionAutoRetriesExhausted = false,
                         nutritionOvernightWindowStartAt = 0L,
-                        editCount = nextEditCount
+                        editCount = currentEditCount
                     )
                     persistMealLocally(dateStr, meal, newMeal, if (meal == null) "add" else "edit") {
                         dialog.dismiss()
@@ -1169,6 +1169,7 @@ class DietPlanActivity : AppCompatActivity() {
                     forceFresh = forceFresh
                 ) { result ->
                     loading.cancel()
+                    if (isFinishing || isDestroyed) return@getMealNutritionWithRetries
                     when (result) {
                         is NutritionResult.Success -> {
                             dialog.dismiss()
@@ -1192,7 +1193,7 @@ class DietPlanActivity : AppCompatActivity() {
                                 nextNutritionRetryAt = 0L,
                                 nutritionAutoRetriesExhausted = false,
                                 nutritionOvernightWindowStartAt = 0L,
-                                editCount = nextEditCount
+                                editCount = if (result.fromCache) currentEditCount else nextEditCount
                             )
                             persistMealLocally(dateStr, meal, newMeal, if (meal == null) "add" else "edit") {
                                 dialog.dismiss()
@@ -1240,7 +1241,7 @@ class DietPlanActivity : AppCompatActivity() {
                                     isReminderEnabled = swReminder.isChecked,
                                     calories = null,
                                     nutritionInfo = null,
-                                    editCount = nextEditCount
+                                    editCount = currentEditCount
                                 )
                                 persistMealLocally(dateStr, meal, deferredMeal, if (meal == null) "add" else "edit") {
                                     dialog.dismiss()
@@ -1282,7 +1283,7 @@ class DietPlanActivity : AppCompatActivity() {
                                 nextNutritionRetryAt = firstRetryState?.nextNutritionRetryAt ?: 0L,
                                 nutritionAutoRetriesExhausted = !isMealTextError && !shouldQueueOvernight,
                                 nutritionOvernightWindowStartAt = 0L,
-                                editCount = nextEditCount
+                                editCount = currentEditCount
                             )
                             persistMealLocally(dateStr, meal, newMeal, if (meal == null) "add" else "edit") {
                                 dialog.dismiss()
@@ -1624,6 +1625,7 @@ class DietPlanActivity : AppCompatActivity() {
             maxImmediateRetries = 1,
             budget = planManager.createAiRequestBudget(mealDate, meal.mealType, requestKind, meal.id)
         ) { result ->
+            if (isFinishing || isDestroyed) return@getMealNutritionWithRetries
             when (result) {
                 is NutritionResult.Success -> {
                     val updated = meal.copy(calories = result.info.calories, nutritionInfo = result.info, isPendingOvernightRetry = false, nutritionErrorCode = null)

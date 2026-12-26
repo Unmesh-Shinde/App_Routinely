@@ -2,7 +2,6 @@ package com.dailyroutine.app
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import java.time.LocalDate
@@ -30,7 +29,7 @@ class HealthMetricsBackfillManager(
         }
 
         val result = runCatching { backfill() }.getOrElse { error ->
-            Log.w(TAG, "Room health metrics backfill failed before completion", error)
+            AppLogger.w(TAG, "Room health metrics backfill failed before completion", error)
             BackfillResult(success = false)
         }
 
@@ -48,7 +47,7 @@ class HealthMetricsBackfillManager(
         val today = todayProvider()
         val weightHistoryResult = readWeightHistory()
         val weightHistory = weightHistoryResult.getOrElse { error ->
-            Log.w(TAG, "Unable to parse saved weight history during Room backfill", error)
+            AppLogger.w(TAG, "Unable to parse saved weight history during Room backfill", error)
             emptyMap()
         }
 
@@ -152,7 +151,7 @@ class HealthMetricsBackfillManager(
         val cutoffDate = today.minusDays((HealthDataManager.SYNC_HISTORY_DAYS - 1).toLong()).toString()
         success = roomWriter.pruneBefore(cutoffDate) && success
 
-        Log.d(
+        AppLogger.d(
             TAG,
             "Room health metrics batch backfill finished. success=$success, " +
                 "total_entities=${entitiesToUpsert.size}, " +

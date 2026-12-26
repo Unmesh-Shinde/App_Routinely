@@ -1,7 +1,6 @@
 package com.dailyroutine.app
 
 import android.content.Context
-import android.util.Log
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -43,7 +42,9 @@ object WellnessEngine {
 
     fun calculateBMRForDate(context: Context, date: String): Double {
         val weight = HealthDataManager(context).getWeight(date)
-            .let { if (it > 0) it else 70.0 }
+            .takeIf { it > 0.0 }
+            ?: UserPreferencesStore.getUserWeight(context).takeIf { it > 0.0 }
+            ?: 70.0
         val height = UserPreferencesStore.getUserHeight(context)
         val age = UserPreferencesStore.getUserAge(context)
         val gender = UserPreferencesStore.getUserGender(context)
@@ -52,8 +53,10 @@ object WellnessEngine {
     }
 
     suspend fun calculateBMRForDateRoom(context: Context, date: String, metrics: DailyHealthMetricEntity? = null): Double {
-        val weight = metrics?.weightKg ?: HealthDataManager(context).getWeightRoom(date)
-            .let { if (it > 0) it else 70.0 }
+        val weight = (metrics?.weightKg ?: HealthDataManager(context).getWeightRoom(date))
+            .takeIf { it > 0.0 }
+            ?: UserPreferencesStore.getUserWeight(context).takeIf { it > 0.0 }
+            ?: 70.0
         val height = UserPreferencesStore.getUserHeight(context)
         val age = UserPreferencesStore.getUserAge(context)
         val gender = UserPreferencesStore.getUserGender(context)
@@ -173,11 +176,14 @@ object WellnessEngine {
     fun calculateActiveBurnForDate(context: Context, date: String, steps: Int, weight: Double): Double {
         val userWeight = if (weight > 0) weight else 70.0
         val hdm = HealthDataManager(context)
-
-        val walkingBurn = calculateWalkingBurn(hdm, date, steps, userWeight)
         val workoutBurn = calculateWorkoutBurn(context, date, userWeight)
+        val syncedActiveBurn = hdm.getHistoricalActiveCalories(date)
+        val totalMinusBmrBurn = computeTotalMinusBmr(hdm.getHistoricalCalories(date), userWeight, context)
+        val estimatedWalkingBurn = if (syncedActiveBurn <= 0.0 && totalMinusBmrBurn <= 0.0) {
+            calculateEstimatedWalkingBurn(hdm, date, steps, userWeight, null)
+        } else 0.0
 
-        return walkingBurn + workoutBurn
+        return resolveActiveBurn(syncedActiveBurn, totalMinusBmrBurn, estimatedWalkingBurn, workoutBurn)
     }
 
     suspend fun calculateActiveBurnForDateRoom(
@@ -189,11 +195,39 @@ object WellnessEngine {
     ): Double {
         val userWeight = if (weight > 0) weight else 70.0
         val hdm = HealthDataManager(context)
-
-        val walkingBurn = calculateWalkingBurnRoom(hdm, date, steps, userWeight, metrics)
+        val m = metrics ?: HealthMetricsRepository.create(context).getMetric(date)
         val workoutBurn = calculateWorkoutBurn(context, date, userWeight)
+        val syncedActiveBurn = m?.activeCalories ?: hdm.getHistoricalActiveCalories(date)
+        val totalMinusBmrBurn = computeTotalMinusBmr(m?.totalCalories ?: hdm.getHistoricalCalories(date), userWeight, context)
+        val estimatedWalkingBurn = if (syncedActiveBurn <= 0.0 && totalMinusBmrBurn <= 0.0) {
+            calculateEstimatedWalkingBurn(hdm, date, steps, userWeight, m)
+        } else 0.0
 
-        return walkingBurn + workoutBurn
+        return resolveActiveBurn(syncedActiveBurn, totalMinusBmrBurn, estimatedWalkingBurn, workoutBurn)
+    }
+
+    internal fun resolveActiveBurn(
+        syncedActiveBurn: Double,
+        totalMinusBmrBurn: Double,
+        estimatedWalkingBurn: Double,
+        workoutBurn: Double
+    ): Double {
+        return when {
+            syncedActiveBurn > 0.0 -> maxOf(syncedActiveBurn, workoutBurn)
+            totalMinusBmrBurn > 0.0 -> maxOf(totalMinusBmrBurn, workoutBurn)
+            else -> estimatedWalkingBurn + workoutBurn
+        }
+    }
+
+    private fun computeTotalMinusBmr(totalBurned: Double, weightKg: Double, context: Context): Double {
+        if (totalBurned <= 0.0) return 0.0
+        val bmr = calculateBMRRaw(
+            weightKg,
+            UserPreferencesStore.getUserHeight(context),
+            UserPreferencesStore.getUserAge(context),
+            UserPreferencesStore.getUserGender(context)
+        )
+        return (totalBurned - bmr).takeIf { it > 0.0 } ?: 0.0
     }
 
     fun calculateIntakeForDate(context: Context, date: String, onResult: (Int) -> Unit) {
@@ -204,79 +238,29 @@ object WellnessEngine {
         }
 
         val totalIntake = meals.sumOf { it.displayCalories ?: 0 }
-        Log.d("WellnessEngine", "Intake for $date: $totalIntake kcal")
+        AppLogger.d("WellnessEngine", "Intake for $date: $totalIntake kcal")
         onResult(totalIntake)
     }
 
-    private fun calculateWalkingBurn(hdm: HealthDataManager, date: String, steps: Int, weightKg: Double): Double {
-        val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val isToday = date == todayStr
-        val context = hdm.contextForEngine()
-
-        // 1. Priority: Synced Active Calories from Google Fit/Health Connect
-        val syncedActiveBurn = hdm.getHistoricalActiveCalories(date)
-        if (syncedActiveBurn > 0.0) {
-            Log.d("WellnessEngine", "Using synced active calories for $date: $syncedActiveBurn kcal")
-            return syncedActiveBurn
-        }
-
-        // 2. Fallback: Total Calories - BMR
-        val totalBurned = hdm.getHistoricalCalories(date)
-        if (totalBurned > 0.0) {
-            val bmr = calculateBMRRaw(weightKg, UserPreferencesStore.getUserHeight(context), UserPreferencesStore.getUserAge(context), UserPreferencesStore.getUserGender(context))
-            if (totalBurned > bmr) {
-                return totalBurned - bmr
-            }
-        }
-
-        // 3. Fallback: Calculation using continuous MET model (ACSM)
-        val distanceKm = if (isToday) hdm.getDistanceKm() else {
-            val histDist = hdm.getHistoricalDistance(date)
-            if (histDist > 0.0) histDist else hdm.calculateDistanceKm(steps)
-        }
-
-        val moveMins = if (isToday) hdm.getMoveMinutes().toDouble() else {
-            hdm.calculateDurationMin(steps).toDouble()
-        }
-
-        return calculateWalkingBurnRaw(hdm, weightKg, steps, distanceKm, moveMins)
-    }
-
-    private suspend fun calculateWalkingBurnRoom(
+    private fun calculateEstimatedWalkingBurn(
         hdm: HealthDataManager,
         date: String,
         steps: Int,
         weightKg: Double,
-        metrics: DailyHealthMetricEntity? = null
+        metrics: DailyHealthMetricEntity?
     ): Double {
-        val context = hdm.contextForEngine()
-        val m = metrics ?: HealthMetricsRepository.create(context).getMetric(date)
         val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val isToday = date == todayStr
-
-        // 1. Priority: Direct Active Calories (Room or Prefs)
-        val activeBurned = m?.activeCalories ?: hdm.getHistoricalActiveCalories(date)
-        if (activeBurned > 0.0) return activeBurned
-
-        // 2. Fallback: Total Calories - BMR
-        val totalBurned = m?.totalCalories ?: hdm.getHistoricalCalories(date)
-        if (totalBurned > 0.0) {
-            val bmr = calculateBMRRaw(weightKg, UserPreferencesStore.getUserHeight(context), UserPreferencesStore.getUserAge(context), UserPreferencesStore.getUserGender(context))
-            // Only use if it's actually greater than BMR to avoid negative active burn
-            if (totalBurned > bmr) {
-                return totalBurned - bmr
-            }
+        val distanceKm = if (isToday) {
+            hdm.getDistanceKm()
+        } else {
+            metrics?.distanceKm?.takeIf { it > 0.0 }
+                ?: hdm.getHistoricalDistance(date).takeIf { it > 0.0 }
+                ?: hdm.calculateDistanceKm(steps)
         }
-
-        // 3. Fallback: Calculation using continuous MET model (ACSM)
-        val distanceKm = if (isToday) hdm.getDistanceKm() else {
-            m?.distanceKm ?: hdm.getHistoricalDistance(date).let { if (it > 0) it else hdm.calculateDistanceKm(steps) }
-        }
-
-        val moveMins = if (isToday) hdm.getMoveMinutes().toDouble() else {
-            hdm.calculateDurationMin(steps).toDouble()
-        }
-
+        val moveMins = hdm.getHistoricalWalkingDuration(date).coerceAtLeast(0).toDouble()
+            .takeIf { it > 0.0 }
+            ?: hdm.calculateDurationMin(steps).toDouble()
         return calculateWalkingBurnRaw(hdm, weightKg, steps, distanceKm, moveMins)
     }
 
@@ -315,7 +299,7 @@ object WellnessEngine {
         doneExercises.forEach { exercise ->
             val burn = estimateWorkoutBurnForExercise(exercise, weightKg)
             total += burn
-            Log.d("WellnessEngine", "Workout burn ${exercise.name}: $burn kcal")
+            AppLogger.d("WellnessEngine", "Workout burn ${exercise.name}: $burn kcal")
         }
 
         return total

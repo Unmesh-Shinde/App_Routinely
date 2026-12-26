@@ -213,59 +213,112 @@ class SleepTrackingActivity : AppCompatActivity() {
 
     private fun refreshMonthlyView() {
         lifecycleScope.launch {
-            val today = Calendar.getInstance()
-            val startRange = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -(HealthDataManager.SYNC_HISTORY_DAYS - 1)) }
-            val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            
-            // 🚀 BATCH FETCH
-            val metricsMap = healthDataManager.getMetricsMap(dateFormatter.format(startRange.time), dateFormatter.format(today.time))
-
-            // 🚀 BACKGROUND PRE-CALCULATION
-            val monthDataList = mutableListOf<MonthData>()
-            val oldestSyncedDay = Calendar.getInstance().apply {
-                add(Calendar.DAY_OF_YEAR, -(HealthDataManager.SYNC_HISTORY_DAYS - 1))
-            }
-            val calendar = oldestSyncedDay.clone() as Calendar
-            calendar.firstDayOfWeek = Calendar.MONDAY
-            calendar.set(Calendar.DAY_OF_MONTH, 1)
-
-            val monthFormatter = SimpleDateFormat("MMMM", Locale.US)
-            val yearFormatter = SimpleDateFormat("yyyy", Locale.US)
-            val rangeFormatter = SimpleDateFormat("dd MMM", Locale.US)
-            val deficitWeeks = mutableListOf<String>()
             val sleepBarColor = ContextCompat.getColor(this@SleepTrackingActivity, R.color.graphSleep)
+            val (monthDataList, deficitWeeks) = withContext(Dispatchers.IO) {
+                val today = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }
+                val oldestSyncedDay = HistoryDateOrder.oldestSyncedDate(HealthDataManager.SYNC_HISTORY_DAYS, today)
+                val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
-            while (!calendar.after(today)) {
-                val monthName = monthFormatter.format(calendar.time)
-                val year = yearFormatter.format(calendar.time)
-                val currentMonth = calendar.get(Calendar.MONTH)
-                val isCurrentMonth = calendar.get(Calendar.YEAR) == today.get(Calendar.YEAR) && currentMonth == today.get(Calendar.MONTH)
+                val metricsMap = healthDataManager.getMetricsMap(dateFormatter.format(oldestSyncedDay.time), dateFormatter.format(today.time))
 
-                val barItems = mutableListOf<BarItem>()
-                var weekIndex = 1
+                val result = mutableListOf<MonthData>()
+                val deficits = mutableListOf<String>()
+                val calendar = oldestSyncedDay.clone() as Calendar
+                calendar.firstDayOfWeek = Calendar.MONDAY
+                calendar.set(Calendar.DAY_OF_MONTH, 1)
 
-                if (isCurrentMonth) {
-                    HistoryDateOrder.monthWeeksForMonthlyView(calendar, today).forEach { week ->
-                        var weekSum = 0.0
+                val monthFormatter = SimpleDateFormat("MMMM", Locale.US)
+                val yearFormatter = SimpleDateFormat("yyyy", Locale.US)
+                val rangeFormatter = SimpleDateFormat("dd MMM", Locale.US)
 
-                        if (week.isComplete) {
-                            week.dates.forEach { day ->
-                                val dateKey = dateFormatter.format(day.time)
-                                if (!day.before(oldestSyncedDay) && !day.after(today)) {
-                                    weekSum += metricsMap[dateKey]?.sleepHours ?: healthDataManager.getHistoricalSleep(dateKey)
+                while (!calendar.after(today)) {
+                    val monthName = monthFormatter.format(calendar.time)
+                    val year = yearFormatter.format(calendar.time)
+                    val currentMonth = calendar.get(Calendar.MONTH)
+                    val isCurrentMonth = calendar.get(Calendar.YEAR) == today.get(Calendar.YEAR) && currentMonth == today.get(Calendar.MONTH)
+
+                    val barItems = mutableListOf<BarItem>()
+                    var weekIndex = 1
+
+                    if (isCurrentMonth) {
+                        HistoryDateOrder.monthWeeksForMonthlyView(calendar, today).forEach { week ->
+                            var weekSum = 0.0
+                            var countedDays = 0
+
+                            if (week.isComplete) {
+                                week.dates.forEach { day ->
+                                    val dateKey = dateFormatter.format(day.time)
+                                    if (!day.before(oldestSyncedDay) && !day.after(today)) {
+                                        weekSum += metricsMap[dateKey]?.sleepHours ?: healthDataManager.getHistoricalSleep(dateKey)
+                                        countedDays++
+                                    }
                                 }
+                            }
+
+                            if (week.isComplete && countedDays > 0 && weekSum > 0 && weekSum < countedDays * 8.0) {
+                                deficits.add("${rangeFormatter.format(week.start.time)} - ${rangeFormatter.format(week.end.time)}")
+                            }
+
+                            val height = (weekSum * 250 / 70.0).toInt().coerceIn(if (weekSum > 0) 2 else 0, 250)
+                            barItems.add(BarItem(BarData(
+                                label = "Week $weekIndex",
+                                date = rangeFormatter.format(week.start.time),
+                                valueDisplay = if (weekSum > 0) "%.0fh".format(Locale.US, weekSum) else "0h",
+                                heightPx = dpToPx(height),
+                                color = sleepBarColor,
+                                backgroundRes = R.drawable.bg_sleep_bar,
+                                isEmpty = weekSum <= 0
+                            )))
+                            weekIndex++
+                        }
+
+                        calendar.add(Calendar.MONTH, 1)
+                        calendar.set(Calendar.DAY_OF_MONTH, 1)
+                        if (barItems.isNotEmpty()) {
+                            result.add(MonthData(monthName, year, barItems, monthlySleepGoalLines()))
+                        }
+                        continue
+                    }
+
+                    while (calendar.get(Calendar.MONTH) == currentMonth) {
+                        var weekSum = 0.0
+                        var countedDays = 0
+                        val weekStart = calendar.time
+
+                        var isWeekOver = false
+                        while (!isWeekOver) {
+                            val dateKey = dateFormatter.format(calendar.time)
+                            if (!calendar.before(oldestSyncedDay) && !calendar.after(today)) {
+                                weekSum += metricsMap[dateKey]?.sleepHours ?: healthDataManager.getHistoricalSleep(dateKey)
+                                countedDays++
+                            }
+
+                            val currentDayOfWeek = calendar.get(Calendar.DAY_OF_WEEK)
+                            val isSunday = (currentDayOfWeek == Calendar.SUNDAY)
+
+                            calendar.add(Calendar.DAY_OF_YEAR, 1)
+                            val isNewMonth = (calendar.get(Calendar.MONTH) != currentMonth)
+                            val isAfterToday = calendar.after(today)
+
+                            if (isSunday || isNewMonth || isAfterToday) {
+                                isWeekOver = true
                             }
                         }
 
-                        if (week.isComplete && weekSum < 56.0 && weekSum > 0) {
-                            deficitWeeks.add("${rangeFormatter.format(week.start.time)} - ${rangeFormatter.format(week.end.time)}")
+                        if (countedDays > 0 && weekSum > 0 && weekSum < countedDays * 8.0) {
+                            val endCal = calendar.clone() as Calendar
+                            endCal.add(Calendar.DAY_OF_YEAR, -1)
+                            deficits.add("${rangeFormatter.format(weekStart)} - ${rangeFormatter.format(endCal.time)}")
                         }
 
                         val height = (weekSum * 250 / 70.0).toInt().coerceIn(if (weekSum > 0) 2 else 0, 250)
+
                         barItems.add(BarItem(BarData(
                             label = "Week $weekIndex",
-                            date = rangeFormatter.format(week.start.time),
-                            valueDisplay = if (weekSum > 0) "%.0fh".format(weekSum) else "0h",
+                            date = rangeFormatter.format(weekStart),
+                            valueDisplay = if (weekSum > 0) "%.0fh".format(Locale.US, weekSum) else "0h",
                             heightPx = dpToPx(height),
                             color = sleepBarColor,
                             backgroundRes = R.drawable.bg_sleep_bar,
@@ -273,75 +326,24 @@ class SleepTrackingActivity : AppCompatActivity() {
                         )))
                         weekIndex++
                     }
-
-                    calendar.add(Calendar.MONTH, 1)
-                    calendar.set(Calendar.DAY_OF_MONTH, 1)
                     if (barItems.isNotEmpty()) {
-                        monthDataList.add(MonthData(monthName, year, barItems, monthlySleepGoalLines()))
+                        result.add(MonthData(monthName, year, barItems, monthlySleepGoalLines()))
                     }
-                    continue
                 }
-
-                while (calendar.get(Calendar.MONTH) == currentMonth) {
-                    var weekSum = 0.0
-                    val weekStart = calendar.time
-
-                    var isWeekOver = false
-                    while (!isWeekOver) {
-                        val dateKey = dateFormatter.format(calendar.time)
-                        if (!calendar.before(oldestSyncedDay) && !calendar.after(today)) {
-                            weekSum += metricsMap[dateKey]?.sleepHours ?: healthDataManager.getHistoricalSleep(dateKey)
-                        }
-
-                        val currentDayOfWeek = calendar.get(Calendar.DAY_OF_WEEK)
-                        val isSunday = (currentDayOfWeek == Calendar.SUNDAY)
-
-                        calendar.add(Calendar.DAY_OF_YEAR, 1)
-                        val isNewMonth = (calendar.get(Calendar.MONTH) != currentMonth)
-                        val isAfterToday = calendar.after(today)
-
-                        if (isSunday || isNewMonth || isAfterToday) {
-                            isWeekOver = true
-                        }
-                    }
-
-                    if (weekSum < 56.0 && weekSum > 0) {
-                        val endCal = calendar.clone() as Calendar
-                        endCal.add(Calendar.DAY_OF_YEAR, -1)
-                        deficitWeeks.add("${rangeFormatter.format(weekStart)} - ${rangeFormatter.format(endCal.time)}")
-                    }
-
-                    val height = (weekSum * 250 / 70.0).toInt().coerceIn(if (weekSum > 0) 2 else 0, 250)
-
-                    barItems.add(BarItem(BarData(
-                        label = "Week $weekIndex",
-                        date = rangeFormatter.format(weekStart),
-                        valueDisplay = if (weekSum > 0) "%.0fh".format(weekSum) else "0h",
-                        heightPx = dpToPx(height),
-                        color = sleepBarColor,
-                        backgroundRes = R.drawable.bg_sleep_bar,
-                        isEmpty = weekSum <= 0
-                    )))
-                    weekIndex++
-                }
-                if (barItems.isNotEmpty()) {
-                    monthDataList.add(MonthData(monthName, year, barItems, monthlySleepGoalLines()))
-                }
+                result to deficits
             }
 
-            withContext(Dispatchers.Main) {
-                val rv = findViewById<RecyclerView>(R.id.rvMonthlySleep)
-                rv.adapter = MonthGraphAdapter(monthDataList.asReversed())
-                rv.onFlingListener = null
-                androidx.recyclerview.widget.PagerSnapHelper().attachToRecyclerView(rv)
+            val rv = findViewById<RecyclerView>(R.id.rvMonthlySleep)
+            rv.adapter = MonthGraphAdapter(monthDataList.asReversed())
+            rv.onFlingListener = null
+            androidx.recyclerview.widget.PagerSnapHelper().attachToRecyclerView(rv)
 
-                val warning = findViewById<TextView>(R.id.tvMonthlySleepWarning)
-                if (deficitWeeks.isNotEmpty()) {
-                    warning.visibility = View.VISIBLE
-                    warning.text = "⚠️ Target sleep (56h) not met in: ${deficitWeeks.asReversed().take(3).joinToString(", ")}..."
-                } else {
-                    warning.visibility = View.GONE
-                }
+            val warning = findViewById<TextView>(R.id.tvMonthlySleepWarning)
+            if (deficitWeeks.isNotEmpty()) {
+                warning.visibility = View.VISIBLE
+                warning.text = "⚠️ Target sleep (8h/night) not met in: ${deficitWeeks.asReversed().take(3).joinToString(", ")}..."
+            } else {
+                warning.visibility = View.GONE
             }
         }
     }

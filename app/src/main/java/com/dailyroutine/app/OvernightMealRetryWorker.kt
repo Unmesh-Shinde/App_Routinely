@@ -1,7 +1,6 @@
 package com.dailyroutine.app
 
 import android.content.Context
-import android.util.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
@@ -29,13 +28,13 @@ class OvernightMealRetryWorker(context: Context, params: WorkerParameters) : Cor
             return Result.success()
         }
 
-        Log.i(TAG, "Processing ${dueMeals.size} due automatic meal estimate retries.")
+        AppLogger.i(TAG, "Processing ${dueMeals.size} due automatic meal estimate retries.")
         var persistenceFailed = false
         for ((date, meal) in dueMeals) {
             when (val loaded = repository.loadDay(date)) {
                 is MealPlanResult.Loaded -> Unit
                 is MealPlanResult.Failed -> {
-                    Log.w(TAG, "Could not read the local meal day $date: ${loaded.errorCode}")
+                    AppLogger.w(TAG, "Could not read the local meal day $date: ${loaded.errorCode}")
                     persistenceFailed = true
                     break
                 }
@@ -71,7 +70,7 @@ class OvernightMealRetryWorker(context: Context, params: WorkerParameters) : Cor
                         persistenceFailed = true
                         break
                     }
-                    Log.i(TAG, "Automatic retry succeeded for meal '${meal.name}' ($date).")
+                    AppLogger.i(TAG, "Automatic retry succeeded for meal '${meal.name}' ($date).")
                 }
                 is NutritionResult.Error -> {
                     val updated: Meal
@@ -82,9 +81,9 @@ class OvernightMealRetryWorker(context: Context, params: WorkerParameters) : Cor
                             retryAt = result.retryAtMillis ?: 0L,
                             now = now
                         )
-                        Log.w(TAG, "Automatic retry for '${meal.name}' deferred until budget reset; attempt counters unchanged.")
+                        AppLogger.w(TAG, "Automatic retry for '${meal.name}' deferred until budget reset; attempt counters unchanged.")
                     } else {
-                        Log.w(TAG, "Automatic retry failed for '${meal.name}' ($date): ${result.code}")
+                        AppLogger.w(TAG, "Automatic retry failed for '${meal.name}' ($date): ${result.code}")
                         updated = recordFailure(currentMeal, result)
                     }
                     if (repository.saveMeal(date, "retry", updated) is MealPlanResult.Failed) {

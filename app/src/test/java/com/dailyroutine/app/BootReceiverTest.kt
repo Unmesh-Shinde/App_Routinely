@@ -37,6 +37,13 @@ class BootReceiverTest {
     }
 
     @Test
+    fun onReceive_myPackageReplaced_executesWithoutException() {
+        val receiver = BootReceiver()
+        val intent = Intent(Intent.ACTION_MY_PACKAGE_REPLACED)
+        receiver.onReceive(context, intent)
+    }
+
+    @Test
     fun onReceive_unrelatedAction_doesNothing() {
         val receiver = BootReceiver()
         val intent = Intent(Intent.ACTION_AIRPLANE_MODE_CHANGED)

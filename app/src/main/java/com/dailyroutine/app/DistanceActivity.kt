@@ -234,60 +234,101 @@ class DistanceActivity : AppCompatActivity() {
     private fun refreshMonthlyView() {
         lifecycleScope.launch {
             val rv = findViewById<RecyclerView>(R.id.rvMonthlyDistance)
-            val today = Calendar.getInstance()
-            val startRange = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -(HealthDataManager.SYNC_HISTORY_DAYS - 1)) }
-            val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            
-            // 🚀 BATCH FETCH
-            val metricsMap = healthDataManager.getMetricsMap(dateFormatter.format(startRange.time), dateFormatter.format(today.time))
-
-            // 🚀 BACKGROUND PRE-CALCULATION
-            val monthDataList = mutableListOf<MonthData>()
-            val oldestSyncedDay = Calendar.getInstance().apply {
-                add(Calendar.DAY_OF_YEAR, -(HealthDataManager.SYNC_HISTORY_DAYS - 1))
-            }
-            val calendar = oldestSyncedDay.clone() as Calendar
-            calendar.firstDayOfWeek = Calendar.MONDAY
-            calendar.set(Calendar.DAY_OF_MONTH, 1)
-
-            val monthFormatter = SimpleDateFormat("MMMM", Locale.US)
-            val yearFormatter = SimpleDateFormat("yyyy", Locale.US)
-            val rangeFormatter = SimpleDateFormat("dd MMM", Locale.US)
             val distGraphColor = ContextCompat.getColor(this@DistanceActivity, R.color.graphDistance)
 
-            while (!calendar.after(today)) {
-                val monthName = monthFormatter.format(calendar.time)
-                val yearName = yearFormatter.format(calendar.time)
-                val currentMonth = calendar.get(Calendar.MONTH)
-                val isCurrentMonth = calendar.get(Calendar.YEAR) == today.get(Calendar.YEAR) && currentMonth == today.get(Calendar.MONTH)
+            val monthDataList = withContext(Dispatchers.IO) {
+                val today = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }
+                val oldestSyncedDay = HistoryDateOrder.oldestSyncedDate(HealthDataManager.SYNC_HISTORY_DAYS, today)
+                val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
-                val barItems = mutableListOf<BarItem>()
-                var weekIndex = 1
+                val metricsMap = healthDataManager.getMetricsMap(dateFormatter.format(oldestSyncedDay.time), dateFormatter.format(today.time))
 
-                if (isCurrentMonth) {
-                    HistoryDateOrder.monthWeeksForMonthlyView(calendar, today).forEach { week ->
-                        var weekDist = 0.0
+                val result = mutableListOf<MonthData>()
+                val calendar = oldestSyncedDay.clone() as Calendar
+                calendar.firstDayOfWeek = Calendar.MONDAY
+                calendar.set(Calendar.DAY_OF_MONTH, 1)
 
-                        if (week.isComplete) {
-                            week.dates.forEach { day ->
-                                val dateKey = dateFormatter.format(day.time)
-                                if (!day.before(oldestSyncedDay) && !day.after(today)) {
-                                    val m = metricsMap[dateKey]
-                                    var sDist = m?.distanceKm ?: healthDataManager.getHistoricalDistance(dateKey)
-                                    if (sDist > 100.0) sDist /= 1000.0
-                                    
-                                    weekDist += sDist
+                val monthFormatter = SimpleDateFormat("MMMM", Locale.US)
+                val yearFormatter = SimpleDateFormat("yyyy", Locale.US)
+                val rangeFormatter = SimpleDateFormat("dd MMM", Locale.US)
+
+                while (!calendar.after(today)) {
+                    val monthName = monthFormatter.format(calendar.time)
+                    val yearName = yearFormatter.format(calendar.time)
+                    val currentMonth = calendar.get(Calendar.MONTH)
+                    val isCurrentMonth = calendar.get(Calendar.YEAR) == today.get(Calendar.YEAR) && currentMonth == today.get(Calendar.MONTH)
+
+                    val barItems = mutableListOf<BarItem>()
+                    var weekIndex = 1
+
+                    if (isCurrentMonth) {
+                        HistoryDateOrder.monthWeeksForMonthlyView(calendar, today).forEach { week ->
+                            var weekDist = 0.0
+
+                            if (week.isComplete) {
+                                week.dates.forEach { day ->
+                                    val dateKey = dateFormatter.format(day.time)
+                                    if (!day.before(oldestSyncedDay) && !day.after(today)) {
+                                        val m = metricsMap[dateKey]
+                                        var sDist = m?.distanceKm ?: healthDataManager.getHistoricalDistance(dateKey)
+                                        if (sDist > 100.0) sDist /= 1000.0
+                                        weekDist += sDist
+                                    }
                                 }
                             }
+
+                            val heightDist = (weekDist * 200.0 / MONTHLY_DISTANCE_BAR_SCALE).toInt().coerceIn(if (weekDist > 0) 2 else 0, 200)
+
+                            barItems.add(BarItem(BarData(
+                                label = "Week $weekIndex",
+                                date = rangeFormatter.format(week.start.time),
+                                valueDisplay = if (weekDist > 0.05) "%.1f km".format(Locale.US, weekDist) else "-",
+                                heightPx = dpToPx(heightDist),
+                                color = distGraphColor,
+                                backgroundRes = R.drawable.bg_distance_bar_rounded,
+                                isEmpty = weekDist <= 0.05
+                            )))
+                            weekIndex++
                         }
 
-                        // Standardized 200dp logic with precise Double math
+                        calendar.add(Calendar.MONTH, 1)
+                        calendar.set(Calendar.DAY_OF_MONTH, 1)
+                        if (barItems.isNotEmpty()) {
+                            result.add(MonthData(monthName, yearName, barItems, emptyList()))
+                        }
+                        continue
+                    }
+
+                    while (calendar.get(Calendar.MONTH) == currentMonth) {
+                        var weekDist = 0.0
+                        val weekStart = calendar.time
+
+                        var isWeekOver = false
+                        while (!isWeekOver) {
+                            val dateKey = dateFormatter.format(calendar.time)
+                            if (!calendar.before(oldestSyncedDay) && !calendar.after(today)) {
+                                val m = metricsMap[dateKey]
+                                var sDist = m?.distanceKm ?: healthDataManager.getHistoricalDistance(dateKey)
+                                if (sDist > 100.0) sDist /= 1000.0
+                                weekDist += sDist
+                            }
+
+                            val isSunday = (calendar.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY)
+                            calendar.add(Calendar.DAY_OF_YEAR, 1)
+                            val isNewMonth = (calendar.get(Calendar.MONTH) != currentMonth)
+                            val isAfterToday = calendar.after(today)
+
+                            if (isSunday || isNewMonth || isAfterToday) isWeekOver = true
+                        }
+
                         val heightDist = (weekDist * 200.0 / MONTHLY_DISTANCE_BAR_SCALE).toInt().coerceIn(if (weekDist > 0) 2 else 0, 200)
 
                         barItems.add(BarItem(BarData(
                             label = "Week $weekIndex",
-                            date = rangeFormatter.format(week.start.time),
-                            valueDisplay = if (weekDist > 0.05) "%.1f km".format(weekDist) else "-",
+                            date = rangeFormatter.format(weekStart),
+                            valueDisplay = if (weekDist > 0.05) "%.1f km".format(Locale.US, weekDist) else "-",
                             heightPx = dpToPx(heightDist),
                             color = distGraphColor,
                             backgroundRes = R.drawable.bg_distance_bar_rounded,
@@ -296,68 +337,16 @@ class DistanceActivity : AppCompatActivity() {
                         weekIndex++
                     }
 
-                    calendar.add(Calendar.MONTH, 1)
-                    calendar.set(Calendar.DAY_OF_MONTH, 1)
                     if (barItems.isNotEmpty()) {
-                        monthDataList.add(MonthData(
-                            monthName, yearName, barItems,
-                            emptyList()
-                        ))
+                        result.add(MonthData(monthName, yearName, barItems, emptyList()))
                     }
-                    continue
                 }
-
-                while (calendar.get(Calendar.MONTH) == currentMonth) {
-                    var weekDist = 0.0
-                    val weekStart = calendar.time
-
-                    var isWeekOver = false
-                    while (!isWeekOver) {
-                        val dateKey = dateFormatter.format(calendar.time)
-                        if (!calendar.before(oldestSyncedDay) && !calendar.after(today)) {
-                            val m = metricsMap[dateKey]
-                            var sDist = m?.distanceKm ?: healthDataManager.getHistoricalDistance(dateKey)
-                            if (sDist > 100.0) sDist /= 1000.0
-
-                            weekDist += sDist
-                        }
-
-                        val isSunday = (calendar.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY)
-                        calendar.add(Calendar.DAY_OF_YEAR, 1)
-                        val isNewMonth = (calendar.get(Calendar.MONTH) != currentMonth)
-                        val isAfterToday = calendar.after(today)
-
-                        if (isSunday || isNewMonth || isAfterToday) isWeekOver = true
-                    }
-
-                    // Standardized 200dp logic with precise Double math
-                    val heightDist = (weekDist * 200.0 / MONTHLY_DISTANCE_BAR_SCALE).toInt().coerceIn(if (weekDist > 0) 2 else 0, 200)
-
-                            barItems.add(BarItem(BarData(
-                            label = "Week $weekIndex",
-                            date = rangeFormatter.format(weekStart),
-                            valueDisplay = if (weekDist > 0.05) "%.1f km".format(weekDist) else "-",
-                            heightPx = dpToPx(heightDist),
-                            color = distGraphColor,
-                            backgroundRes = R.drawable.bg_distance_bar_rounded,
-                            isEmpty = weekDist <= 0.05
-                        )))
-                    weekIndex++
-                }
-
-                if (barItems.isNotEmpty()) {
-                    monthDataList.add(MonthData(
-                        monthName, yearName, barItems,
-                        emptyList()
-                    ))
-                }
+                result
             }
 
-            withContext(Dispatchers.Main) {
-                rv.adapter = MonthGraphAdapter(monthDataList.asReversed())
-                rv.onFlingListener = null
-                androidx.recyclerview.widget.PagerSnapHelper().attachToRecyclerView(rv)
-            }
+            rv.adapter = MonthGraphAdapter(monthDataList.asReversed())
+            rv.onFlingListener = null
+            androidx.recyclerview.widget.PagerSnapHelper().attachToRecyclerView(rv)
         }
     }
 

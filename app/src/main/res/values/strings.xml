@@ -69,4 +69,5 @@
     <string name="legend_burned">Burned</string>
     <string name="legend_maintenance">Maintenance</string>
     <string name="legend_active_burn">Active Burn</string>
+    <string name="app_lock_use_pin_instead">Use PIN instead</string>
 </resources>

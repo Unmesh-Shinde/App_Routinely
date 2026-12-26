@@ -24,7 +24,11 @@ android {
         if (localPropertiesFile.exists()) {
             localProperties.load(new FileInputStream(localPropertiesFile))
         }
-        def aiBackendUrl = localProperties.getProperty('AI_BACKEND_URL') ?: System.getenv("AI_BACKEND_URL") ?: ""
+        def aiBackendUrl = (localProperties.getProperty('AI_BACKEND_URL') ?: System.getenv("AI_BACKEND_URL") ?: "").trim()
+        def isReleaseBuildRequested = gradle.startParameter.taskNames.any { it.toLowerCase(Locale.ROOT).contains("release") }
+        if (isReleaseBuildRequested && !aiBackendUrl.startsWith("https://")) {
+            throw new GradleException("Release builds require AI_BACKEND_URL to be configured as an https:// URL in local.properties or environment variables.")
+        }
         buildConfigField "String", "AI_BACKEND_URL", "\"${aiBackendUrl}\""
     }
 
@@ -34,8 +38,14 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    kapt {
+        arguments {
+            arg("room.schemaLocation", "$projectDir/schemas")
         }
     }
     compileOptions {

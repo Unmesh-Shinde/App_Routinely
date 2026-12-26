@@ -1,12 +1,14 @@
 package com.dailyroutine.app
 
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import android.os.Build
 import android.os.Environment
-import android.util.Log
+import android.provider.MediaStore
 import java.io.File
 import java.io.FileOutputStream
 
@@ -16,11 +18,12 @@ object NutritionPdfExporter {
     const val PDF_FILE_NAME = "Routinely_Nutrition_Fair_Use_Guide.pdf"
 
     fun generatePdf(context: Context): File? {
+        val pdfDocument = PdfDocument()
         return try {
-            val pdfDocument = PdfDocument()
             val pageWidth = 595 // Standard A4 width in points
             val pageHeight = 842 // Standard A4 height in points
             val margin = 32f
+            val maxLineWidth = pageWidth - (margin * 2f)
 
             var pageNumber = 1
             var pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create()
@@ -115,7 +118,7 @@ object NutritionPdfExporter {
                     var line = ""
                     for (w in words) {
                         val testLine = if (line.isEmpty()) w else "$line $w"
-                        val isWidthOver = testLine.length > 120
+                        val isWidthOver = bodyPaint.measureText(testLine) > maxLineWidth
                         if (isWidthOver && line.isNotEmpty()) {
                             checkPageOverflow(13f)
                             canvas.drawText(line, margin, y, bodyPaint)
@@ -200,16 +203,47 @@ object NutritionPdfExporter {
 
             finishCurrentPage()
 
-            val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            if (!downloadsDir.exists()) downloadsDir.mkdirs()
-            val outputFile = File(downloadsDir, PDF_FILE_NAME)
+            val reportsDir = File(context.cacheDir, "reports").apply { mkdirs() }
+            val outputFile = File(reportsDir, PDF_FILE_NAME)
             FileOutputStream(outputFile).use { pdfDocument.writeTo(it) }
-            pdfDocument.close()
-            Log.d(TAG, "Successfully generated PDF: ${outputFile.absolutePath}")
+
+            saveCopyToDownloads(context, outputFile)
+            AppLogger.d(TAG, "Successfully generated PDF: ${outputFile.absolutePath}")
             outputFile
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to write PDF: ${e.message}")
+            AppLogger.e(TAG, "Failed to write PDF: ${e.message}")
             null
+        } finally {
+            pdfDocument.close()
+        }
+    }
+
+    private fun saveCopyToDownloads(context: Context, sourceFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val resolver = context.contentResolver
+                val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                resolver.delete(
+                    collection,
+                    "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                    arrayOf(PDF_FILE_NAME)
+                )
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, PDF_FILE_NAME)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val uri = resolver.insert(collection, values) ?: return
+                resolver.openOutputStream(uri)?.use { out ->
+                    sourceFile.inputStream().use { input -> input.copyTo(out) }
+                }
+            }
+        } else {
+            runCatching {
+                val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (!downloadsDir.exists()) downloadsDir.mkdirs()
+                sourceFile.copyTo(File(downloadsDir, PDF_FILE_NAME), overwrite = true)
+            }
         }
     }
 }

@@ -10,7 +10,6 @@ import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
@@ -54,6 +53,16 @@ class MainActivity : AppCompatActivity() {
     private var entranceAnimationPlayed = false
     private var homeSavedInstanceState: Bundle? = null
     private var featureTourPending = false
+    private val permissionFlowRunnable = Runnable {
+        if (!isFinishing && !isDestroyed && !featureTourPending) {
+            firstLaunchPermissionFlow.startIfNeeded()
+        }
+    }
+    private val devOptionsWarningRunnable = Runnable {
+        if (!isFinishing && !isDestroyed) {
+            showDeveloperOptionsWarningIfNeeded()
+        }
+    }
     private val dataUpdatedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             updateDashboard()
@@ -124,10 +133,6 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<View>(R.id.cardProfileAvatar).setOnClickListener {
             startActivity(Intent(this, ProfileActivity::class.java))
-        }
-
-        findViewById<View>(R.id.cardWellnessScore).setOnClickListener {
-            startActivity(Intent(this, WellnessScoreActivity::class.java))
         }
 
         findViewById<View>(R.id.cardDiet).setOnClickListener {
@@ -206,21 +211,38 @@ class MainActivity : AppCompatActivity() {
 
         HealthSyncWorker.scheduleAutoSync(this)
 
-        findViewById<View>(android.R.id.content).postDelayed({
-            if (!featureTourPending) firstLaunchPermissionFlow.startIfNeeded()
-        }, 300)
+        val rootContent = findViewById<View>(android.R.id.content)
+        rootContent.postDelayed(permissionFlowRunnable, 300)
+        rootContent.postDelayed(devOptionsWarningRunnable, 900)
+        handleHealthConnectPrivacyIntent(intent)
+    }
 
-        findViewById<View>(android.R.id.content).postDelayed({
-            showDeveloperOptionsWarningIfNeeded()
-        }, 900)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleHealthConnectPrivacyIntent(intent)
+    }
+
+    private fun handleHealthConnectPrivacyIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action == "androidx.health.connect.client.ACTION_SHOW_PERMISSIONS_RATIONALE" ||
+            action == Intent.ACTION_VIEW_PERMISSION_USAGE
+        ) {
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle("Health Connect Data & Privacy")
+                .setMessage(
+                    "Routinely reads steps, distance, sleep, active and total calories, BMR, weight, and exercise sessions from Health Connect solely to display your wellness dashboards, energy balance, and habit scores.\n\n" +
+                        "All health metrics stay on your device (up to 180 days in local Room storage). Routinely does not sell, share, or upload your Health Connect data to its AI backend. You can revoke permissions anytime in Android Health Connect settings."
+                )
+                .setPositiveButton("Got it", null)
+                .show()
+        }
     }
 
     private fun showDeveloperOptionsWarningIfNeeded() {
-        if (isFinishing || isDestroyed || !DeveloperOptionsWarning.areEnabled(this)) return
+        if (isFinishing || isDestroyed || DeveloperOptionsWarning.isDismissed(this) || !DeveloperOptionsWarning.areEnabled(this)) return
         if (firstLaunchPermissionFlow.isActive) {
-            findViewById<View>(android.R.id.content).postDelayed({
-                showDeveloperOptionsWarningIfNeeded()
-            }, 1000)
+            findViewById<View>(android.R.id.content).postDelayed(devOptionsWarningRunnable, 1000)
             return
         }
         showDeveloperOptionsWarning()
@@ -233,6 +255,9 @@ class MainActivity : AppCompatActivity() {
                 "Developer options are enabled on this device. Some options, including USB debugging and mock locations, can reduce device security or expose personal data when used with an untrusted computer or application.\n\n" +
                     "If you do not currently need these features, turn off USB debugging and other development settings you enabled, then disable Developer options in Android Settings. Routinely will remain available; this notice is informational."
             )
+            .setNeutralButton("Don't show again") { _, _ ->
+                DeveloperOptionsWarning.dismiss(this)
+            }
             .setPositiveButton("Understood", null)
             .show()
     }
@@ -458,9 +483,7 @@ class MainActivity : AppCompatActivity() {
         if (featureTourPending && FeatureTourPreferences.hasSeen(this)) {
             featureTourPending = false
             HealthSyncWorker.scheduleAutoSync(this)
-            findViewById<View>(android.R.id.content).postDelayed({
-                firstLaunchPermissionFlow.startIfNeeded()
-            }, 300)
+            findViewById<View>(android.R.id.content).postDelayed(permissionFlowRunnable, 300)
         }
     }
 
@@ -478,6 +501,15 @@ class MainActivity : AppCompatActivity() {
         headerBackground?.stop()
         super.onPause()
         runCatching { unregisterReceiver(dataUpdatedReceiver) }
+    }
+
+    override fun onDestroy() {
+        val rootContent = findViewById<View>(android.R.id.content)
+        rootContent?.removeCallbacks(permissionFlowRunnable)
+        rootContent?.removeCallbacks(devOptionsWarningRunnable)
+        waterDeltaHandler.removeCallbacks(waterDeltaResetRunnable)
+        headerBackground?.stop()
+        super.onDestroy()
     }
 
     private fun updateGreeting() {

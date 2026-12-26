@@ -41,7 +41,7 @@ class ReminderReceiver : BroadcastReceiver() {
 
             showNotification(context, reminder)
             if (triggerKind == ReminderManager.TRIGGER_KIND_ORIGINAL) {
-                manager.scheduleReminder(reminder)
+                manager.scheduleReminder(reminder, forceResetInterval = reminder.isIntervalBased)
             }
         } finally {
             if (wakeLock.isHeld) wakeLock.release()
@@ -53,6 +53,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val soundUri = resolveNotificationSound(context, reminder)
         val channelId = channelIdForSound(soundUri)
         ensureChannel(nm, channelId, soundUri)
+        val scheduledDate = java.time.LocalDate.now().toString()
 
         val openIntent = PendingIntent.getActivity(
             context,
@@ -69,8 +70,9 @@ class ReminderReceiver : BroadcastReceiver() {
             Intent(context, ReminderActionReceiver::class.java).apply {
                 action = ReminderActionReceiver.ACTION_DONE
                 putExtra(ReminderManager.EXTRA_ID, reminder.id)
+                putExtra(ReminderManager.EXTRA_REMINDER_DATE, scheduledDate)
             },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val snoozeIntent = PendingIntent.getBroadcast(
@@ -82,7 +84,7 @@ class ReminderReceiver : BroadcastReceiver() {
                 putExtra(ReminderManager.EXTRA_TITLE, reminder.title)
                 putExtra(ReminderManager.EXTRA_TYPE, reminder.type.name)
             },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val message = when (reminder.type) {

@@ -3,13 +3,14 @@ package com.dailyroutine.app
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.util.Locale
 
 object WorkoutMetSearchEngine {
 
     private const val PREFS_CACHE = "workout_met_cache_pref"
-    private val scope = CoroutineScope(Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     fun enrichIfNeeded(context: Context, exercise: Exercise, onResult: (Exercise) -> Unit) {
         if (!WellnessEngine.shouldEnrichWorkoutMet(exercise)) {

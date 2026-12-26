@@ -57,4 +57,11 @@ class GeminiClientRetryMetadataTest {
         assertEquals("edit", body.getString("operation_kind"))
     }
 
+    @Test
+    fun notConfiguredError_showsConfigurationMessageInsteadOfTemporaryError() {
+        val message = GeminiClient.mealNutritionErrorMessage("ai_provider_not_configured")
+
+        assertEquals("AI service is not configured. Check AI_BACKEND_URL or server setup.", message)
+    }
+
 }

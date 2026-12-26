@@ -92,11 +92,12 @@ class HealthSyncIntegrationTest {
     @Test
     fun performSync_readsHealthConnectWeightHistoryIntoRoom() = runBlocking {
         val date = LocalDate.now().toString()
-        val mass = mock<Mass>()
-        whenever(mass.inKilograms).doReturn(74.6)
-        val weight = mock<WeightRecord>()
-        whenever(weight.time).doReturn(Instant.now())
-        whenever(weight.weight).doReturn(mass)
+        val weight = WeightRecord(
+            time = Instant.now(),
+            zoneOffset = null,
+            weight = Mass.kilograms(74.6),
+            metadata = Metadata.manualEntry()
+        )
         whenever(hcm.getGrantedPermissionsOrNull()).doReturn(setOf(
             HealthPermission.getReadPermission(WeightRecord::class)
         ))

@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlin.math.roundToInt
 
 class WellnessScoreActivity : AppCompatActivity() {
 
@@ -129,8 +130,11 @@ class WellnessScoreActivity : AppCompatActivity() {
         val listener = Slider.OnChangeListener { slider, value, _ ->
             if (isRestoringSliderValue) return@OnChangeListener
 
-            val total = sliderSleep.value + sliderWorkout.value + sliderNutrition.value + sliderSteps.value
-            if (total > 10f) {
+            val totalTenths = (sliderSleep.value * 10f).roundToInt() +
+                (sliderWorkout.value * 10f).roundToInt() +
+                (sliderNutrition.value * 10f).roundToInt() +
+                (sliderSteps.value * 10f).roundToInt()
+            if (totalTenths > 100) {
                 if (!overLimitMessageShown) {
                     Toast.makeText(this, "Total weight cannot exceed 10", Toast.LENGTH_SHORT).show()
                     overLimitMessageShown = true
@@ -161,16 +165,21 @@ class WellnessScoreActivity : AppCompatActivity() {
         tvNutritionWeight.text = formatFactorWeight(n)
         tvStepsWeight.text = formatFactorWeight(st)
 
+        val sTenths = (s * 10f).roundToInt()
+        val nTenths = (n * 10f).roundToInt()
+        val wTenths = (w * 10f).roundToInt()
+        val stTenths = (st * 10f).roundToInt()
+
         weightMixRingView.setWeights(sleep = s, nutrition = n, workout = w, steps = st)
-        tvRingLegendSleep.text = "${(s * 10).toInt()}%"
-        tvRingLegendNutrition.text = "${(n * 10).toInt()}%"
-        tvRingLegendWorkout.text = "${(w * 10).toInt()}%"
-        tvRingLegendSteps.text = "${(st * 10).toInt()}%"
+        tvRingLegendSleep.text = "$sTenths%"
+        tvRingLegendNutrition.text = "$nTenths%"
+        tvRingLegendWorkout.text = "$wTenths%"
+        tvRingLegendSteps.text = "$stTenths%"
 
-        val total = s + w + n + st
-        tvTotalWeight.text = "Total: ${formatFactorWeight(total)}"
+        val totalTenths = sTenths + wTenths + nTenths + stTenths
+        tvTotalWeight.text = "Total: ${formatFactorWeight(totalTenths / 10f)}"
 
-        if (total != 10f) {
+        if (totalTenths != 100) {
             tvTotalWeight.setTextColor(ContextCompat.getColor(this, R.color.nutritionWarning))
         } else {
             tvTotalWeight.setTextColor(getColor(R.color.textPrimary))
@@ -178,20 +187,20 @@ class WellnessScoreActivity : AppCompatActivity() {
     }
 
     private fun saveWeights() {
-        val s = sliderSleep.value
-        val w = sliderWorkout.value
-        val n = sliderNutrition.value
-        val st = sliderSteps.value
+        val sTenths = (sliderSleep.value * 10f).roundToInt()
+        val wTenths = (sliderWorkout.value * 10f).roundToInt()
+        val nTenths = (sliderNutrition.value * 10f).roundToInt()
+        val stTenths = (sliderSteps.value * 10f).roundToInt()
 
-        if (s + w + n + st != 10f) {
+        if (sTenths + wTenths + nTenths + stTenths != 100) {
             Toast.makeText(this, "Total weight must be exactly 10", Toast.LENGTH_SHORT).show()
             return
         }
 
-        UserPreferencesStore.setSleepWeight(this, (s * 10).toInt())
-        UserPreferencesStore.setWorkoutWeight(this, (w * 10).toInt())
-        UserPreferencesStore.setNutritionWeight(this, (n * 10).toInt())
-        UserPreferencesStore.setStepsWeight(this, (st * 10).toInt())
+        UserPreferencesStore.setSleepWeight(this, sTenths)
+        UserPreferencesStore.setWorkoutWeight(this, wTenths)
+        UserPreferencesStore.setNutritionWeight(this, nTenths)
+        UserPreferencesStore.setStepsWeight(this, stTenths)
 
         Toast.makeText(this, "Settings saved!", Toast.LENGTH_SHORT).show()
         finish()
@@ -251,104 +260,104 @@ class WellnessScoreActivity : AppCompatActivity() {
     private fun refreshMonthlyView() {
         lifecycleScope.launch {
             val rv = findViewById<RecyclerView>(R.id.rvMonthlyScore)
-            val monthDataList = mutableListOf<MonthData>()
+            val wellnessColor = ContextCompat.getColor(this@WellnessScoreActivity, R.color.graphWellness)
 
-            val today = Calendar.getInstance()
-            val oldestSyncedDay = Calendar.getInstance().apply {
-                add(Calendar.DAY_OF_YEAR, -(HealthDataManager.SYNC_HISTORY_DAYS - 1))
-            }
-            val calendar = oldestSyncedDay.clone() as Calendar
-            calendar.firstDayOfWeek = Calendar.MONDAY
-            calendar.set(Calendar.DAY_OF_MONTH, 1)
+            val monthDataList = withContext(Dispatchers.IO) {
+                val result = mutableListOf<MonthData>()
+                val today = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }
+                val oldestSyncedDay = HistoryDateOrder.oldestSyncedDate(HealthDataManager.SYNC_HISTORY_DAYS, today)
+                val calendar = oldestSyncedDay.clone() as Calendar
+                calendar.firstDayOfWeek = Calendar.MONDAY
+                calendar.set(Calendar.DAY_OF_MONTH, 1)
 
-            val monthFormatter = SimpleDateFormat("MMMM", Locale.US)
-            val yearFormatter = SimpleDateFormat("yyyy", Locale.US)
-            val rangeFormatter = SimpleDateFormat("dd MMM", Locale.US)
+                val monthFormatter = SimpleDateFormat("MMMM", Locale.US)
+                val yearFormatter = SimpleDateFormat("yyyy", Locale.US)
+                val rangeFormatter = SimpleDateFormat("dd MMM", Locale.US)
 
-            while (!calendar.after(today)) {
-                val monthName = monthFormatter.format(calendar.time)
-                val yearName = yearFormatter.format(calendar.time)
-                val currentMonth = calendar.get(Calendar.MONTH)
-                val isCurrentMonth = calendar.get(Calendar.YEAR) == today.get(Calendar.YEAR) && currentMonth == today.get(Calendar.MONTH)
+                while (!calendar.after(today)) {
+                    val monthName = monthFormatter.format(calendar.time)
+                    val yearName = yearFormatter.format(calendar.time)
+                    val currentMonth = calendar.get(Calendar.MONTH)
+                    val isCurrentMonth = calendar.get(Calendar.YEAR) == today.get(Calendar.YEAR) && currentMonth == today.get(Calendar.MONTH)
 
-                val barItems = mutableListOf<BarItem>()
-                var weekIndex = 1
+                    val barItems = mutableListOf<BarItem>()
+                    var weekIndex = 1
 
-                if (isCurrentMonth) {
-                    HistoryDateOrder.monthWeeksForMonthlyView(calendar, today).forEach { week ->
-                        val scores = if (week.isComplete) {
-                            week.dates
-                                .filter { day -> !day.before(oldestSyncedDay) && !day.after(today) }
-                                .map { day -> getScoreForDate(dateFormatter.format(day.time)) }
-                                .filter { it >= 0 }
-                        } else {
-                            emptyList()
+                    if (isCurrentMonth) {
+                        HistoryDateOrder.monthWeeksForMonthlyView(calendar, today).forEach { week ->
+                            val scores = if (week.isComplete) {
+                                week.dates
+                                    .filter { day -> !day.before(oldestSyncedDay) && !day.after(today) }
+                                    .map { day -> getScoreForDate(dateFormatter.format(day.time)) }
+                                    .filter { it >= 0 }
+                            } else {
+                                emptyList()
+                            }
+
+                            val weekAvg = if (scores.isNotEmpty()) scores.average().roundToInt() else -1
+                            val height = if (weekAvg <= 0) 0 else (weekAvg * 250 / 10).coerceAtMost(250)
+                            barItems.add(BarItem(BarData(
+                                label = "Week $weekIndex",
+                                date = rangeFormatter.format(week.start.time),
+                                valueDisplay = if (weekAvg >= 0) weekAvg.toString() else "-",
+                                heightPx = dpToPx(height),
+                                color = wellnessColor,
+                                backgroundRes = R.drawable.bg_wellness_bar
+                            )))
+                            weekIndex++
                         }
 
-                        val weekAvg = if (scores.isNotEmpty()) scores.average().toInt() else -1
+                        calendar.add(Calendar.MONTH, 1)
+                        calendar.set(Calendar.DAY_OF_MONTH, 1)
+                        if (barItems.isNotEmpty()) {
+                            result.add(MonthData(monthName, yearName, barItems))
+                        }
+                        continue
+                    }
+
+                    while (calendar.get(Calendar.MONTH) == currentMonth) {
+                        val weekStart = calendar.time
+                        val weekDates = mutableListOf<String>()
+
+                        var isWeekOver = false
+                        while (!isWeekOver) {
+                            if (!calendar.before(oldestSyncedDay) && !calendar.after(today)) {
+                                weekDates.add(dateFormatter.format(calendar.time))
+                            }
+                            val currentDayOfWeek = calendar.get(Calendar.DAY_OF_WEEK)
+                            val isSunday = (currentDayOfWeek == Calendar.SUNDAY)
+                            calendar.add(Calendar.DAY_OF_YEAR, 1)
+                            val isNewMonth = (calendar.get(Calendar.MONTH) != currentMonth)
+                            val isAfterToday = calendar.after(today)
+                            if (isSunday || isNewMonth || isAfterToday) isWeekOver = true
+                        }
+
+                        val scores = weekDates.map { getScoreForDate(it) }.filter { it >= 0 }
+                        val weekAvg = if (scores.isNotEmpty()) scores.average().roundToInt() else -1
+
                         val height = if (weekAvg <= 0) 0 else (weekAvg * 250 / 10).coerceAtMost(250)
                         barItems.add(BarItem(BarData(
                             label = "Week $weekIndex",
-                            date = rangeFormatter.format(week.start.time),
+                            date = rangeFormatter.format(weekStart),
                             valueDisplay = if (weekAvg >= 0) weekAvg.toString() else "-",
                             heightPx = dpToPx(height),
-                            color = ContextCompat.getColor(this@WellnessScoreActivity, R.color.graphWellness),
+                            color = wellnessColor,
                             backgroundRes = R.drawable.bg_wellness_bar
                         )))
                         weekIndex++
                     }
-
-                    calendar.add(Calendar.MONTH, 1)
-                    calendar.set(Calendar.DAY_OF_MONTH, 1)
                     if (barItems.isNotEmpty()) {
-                        monthDataList.add(MonthData(monthName, yearName, barItems))
+                        result.add(MonthData(monthName, yearName, barItems))
                     }
-                    continue
                 }
-
-                while (calendar.get(Calendar.MONTH) == currentMonth) {
-                    val weekStart = calendar.time
-                    val weekDates = mutableListOf<String>()
-
-                    var isWeekOver = false
-                    while (!isWeekOver) {
-                        if (!calendar.before(oldestSyncedDay) && !calendar.after(today)) {
-                            weekDates.add(dateFormatter.format(calendar.time))
-                        }
-                        val currentDayOfWeek = calendar.get(Calendar.DAY_OF_WEEK)
-                        val isSunday = (currentDayOfWeek == Calendar.SUNDAY)
-                        calendar.add(Calendar.DAY_OF_YEAR, 1)
-                        val isNewMonth = (calendar.get(Calendar.MONTH) != currentMonth)
-                        val isAfterToday = calendar.after(today)
-                        if (isSunday || isNewMonth || isAfterToday) isWeekOver = true
-                    }
-
-                    // Filter out days with no real data (-1) before averaging
-                    val scores = weekDates.map { getScoreForDate(it) }.filter { it >= 0 }
-                    val weekAvg = if (scores.isNotEmpty()) scores.average().toInt() else -1
-
-                    // No minimal height for weekAvg 0 or -1. Max height 250dp for score 10.
-                    val height = if (weekAvg <= 0) 0 else (weekAvg * 250 / 10).coerceAtMost(250)
-                    barItems.add(BarItem(BarData(
-                        label = "Week $weekIndex",
-                        date = rangeFormatter.format(weekStart),
-                        valueDisplay = if (weekAvg >= 0) weekAvg.toString() else "-",
-                        heightPx = dpToPx(height),
-                        color = ContextCompat.getColor(this@WellnessScoreActivity, R.color.graphWellness),
-                        backgroundRes = R.drawable.bg_wellness_bar
-                    )))
-                    weekIndex++
-                }
-                if (barItems.isNotEmpty()) {
-                    monthDataList.add(MonthData(monthName, yearName, barItems))
-                }
+                result
             }
 
-            withContext(Dispatchers.Main) {
-                rv.adapter = MonthGraphAdapter(monthDataList.asReversed())
-                rv.onFlingListener = null
-                androidx.recyclerview.widget.PagerSnapHelper().attachToRecyclerView(rv)
-            }
+            rv.adapter = MonthGraphAdapter(monthDataList.asReversed())
+            rv.onFlingListener = null
+            androidx.recyclerview.widget.PagerSnapHelper().attachToRecyclerView(rv)
         }
     }
 

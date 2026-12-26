@@ -52,7 +52,7 @@ object AppLockCoordinator : Application.ActivityLifecycleCallbacks {
 	}
 
 	override fun onActivityResumed(activity: Activity) {
-		if (shouldShowLock(activity)) {
+		if (!activity.isFinishing && !activity.isDestroyed && shouldShowLock(activity)) {
 			lockLaunchInProgress = true
 			activity.startActivity(Intent(activity, AppLockActivity::class.java))
 		}
@@ -72,7 +72,7 @@ object AppLockCoordinator : Application.ActivityLifecycleCallbacks {
 	override fun onActivityDestroyed(activity: Activity) = Unit
 
 	private fun shouldShowLock(activity: Activity): Boolean {
-		if (activity is AppLockActivity || activity is SignupActivity) return false
+		if (activity is AppLockActivity || activity is SignupActivity || activity is WidgetWaterActionActivity) return false
 		if (lockLaunchInProgress || authenticatedForSession) return false
 		if (!UserPreferencesStore.isSignedUp(activity)) return false
 		if (!UserSettingsStore.isAppLockEnabled(activity)) return false

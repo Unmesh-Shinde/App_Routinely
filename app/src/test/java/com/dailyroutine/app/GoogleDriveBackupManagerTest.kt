@@ -100,6 +100,27 @@ class GoogleDriveBackupManagerTest {
         assertEquals("Room meal", Gson().fromJson(plans.single().payloadJson, Meal::class.java).name)
     }
 
+    @Test
+    fun backupIncludesWellnessScoreHistoryPrefsAndPrunesBeyondTwoSnapshots() = runBlocking {
+        context.getSharedPreferences(WellnessScoreManager.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            .edit().putInt("score_2026-12-26", 9).commit()
+        server.enqueue(MockResponse().setBody(
+            """{"files":[{"id":"backup-keep","name":"routinely-backup-keep.json.gz","modifiedTime":"2026-12-25T00:00:00Z","size":"64","appProperties":{"routinelyBackup":"v2"}},{"id":"backup-old","name":"routinely-backup-old.json.gz","modifiedTime":"2026-12-24T00:00:00Z","size":"64","appProperties":{"routinelyBackup":"v2"}}]}"""
+        ))
+        server.enqueue(MockResponse().setBody("""{"id":"backup-new","name":"routinely-backup-new.json.gz","modifiedTime":"2026-12-26T00:00:00Z","size":"128"}"""))
+        server.enqueue(MockResponse().setResponseCode(204))
+
+        manager.createBackup("drive-access-token")
+
+        val listRequest = server.takeRequest()
+        assertEquals("GET", listRequest.method)
+        val uploadRequest = server.takeRequest()
+        assertEquals("POST", uploadRequest.method)
+        val deleteRequest = server.takeRequest()
+        assertEquals("DELETE", deleteRequest.method)
+        assertEquals("/drive/v3/files/backup-old", deleteRequest.path)
+    }
+
     private fun archiveJson(): String = """
         {
           "formatVersion": 2,

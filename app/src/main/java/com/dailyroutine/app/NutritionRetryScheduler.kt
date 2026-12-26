@@ -5,7 +5,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.util.Log
 
 /** Schedules only the next persisted retry. Alarm delivery is best-effort under Android power rules. */
 object NutritionRetryScheduler {
@@ -34,7 +33,7 @@ object NutritionRetryScheduler {
         } else {
             alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
         }
-        Log.d(TAG, "Scheduled the next nutrition retry wake-up.")
+        AppLogger.d(TAG, "Scheduled the next nutrition retry wake-up.")
     }
 
     private fun pendingIntent(context: Context): PendingIntent {

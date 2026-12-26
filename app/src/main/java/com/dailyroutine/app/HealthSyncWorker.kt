@@ -1,9 +1,9 @@
 package com.dailyroutine.app
 
 import android.content.Context
-import android.util.Log
+import androidx.health.connect.client.HealthConnectClient
+import androidx.work.BackoffPolicy
 import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ListenableWorker.Result
 import androidx.work.OneTimeWorkRequestBuilder
@@ -20,21 +20,31 @@ class HealthSyncWorker(context: Context, workerParams: WorkerParameters) :
     CoroutineWorker(context, workerParams) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        Log.d("DailyRoutineWorker", "doWork: Starting adaptive background sync...")
+        AppLogger.d("DailyRoutineWorker", "doWork: Starting adaptive background sync...")
         val syncMode = inputData.getString(KEY_SYNC_MODE) ?: SYNC_MODE_ALL
         val historyStartOffset = inputData.getInt(KEY_HISTORY_START_OFFSET, 0)
 
-        val result = HealthSyncManager(applicationContext).performSync(
+        if (HealthConnectClient.getSdkStatus(applicationContext) != HealthConnectClient.SDK_AVAILABLE) {
+            scheduleRecurringFollowUp(syncMode)
+            return@withContext Result.success()
+        }
+
+        val rawResult = HealthSyncManager(applicationContext).performSync(
             hcm = HealthConnectManager(applicationContext),
             syncMode = syncMode,
-            historyStartOffset = historyStartOffset
+            historyStartOffset = historyStartOffset,
+            isBackgroundSync = true
         )
 
-        if (result is Result.Success) {
+        val finalResult = if (rawResult == Result.retry() && runAttemptCount >= MAX_RETRY_ATTEMPTS) {
+            AppLogger.w("HealthSyncWorker", "Max retry attempts reached for $syncMode; ending attempt cleanly")
+            Result.failure()
+        } else {
+            rawResult
+        }
+
+        if (finalResult is Result.Success) {
             when (syncMode) {
-                SYNC_MODE_STEPS -> schedule2HourStepSync(applicationContext)
-                SYNC_MODE_SLEEP -> scheduleSleepFollowUp(applicationContext)
-                SYNC_MODE_CORRECTION -> scheduleHistoryFollowUp(applicationContext)
                 SYNC_MODE_HISTORY -> {
                     val nextOffset = historyStartOffset + HISTORY_CHUNK_SIZE
                     if (nextOffset < HealthDataManager.SYNC_HISTORY_DAYS) {
@@ -48,15 +58,30 @@ class HealthSyncWorker(context: Context, workerParams: WorkerParameters) :
                     if (nextOffset < HealthDataManager.SYNC_HISTORY_DAYS) {
                         enqueueHistoryChunk(applicationContext, nextOffset, SYNC_MODE_ALL)
                     } else {
-                        schedule2HourStepSync(applicationContext)
-                        scheduleSleepFollowUp(applicationContext)
-                        scheduleHistoryFollowUp(applicationContext)
+                        scheduleRecurringFollowUp(syncMode)
                     }
                 }
+                else -> scheduleRecurringFollowUp(syncMode)
             }
+        } else if (finalResult == Result.failure()) {
+            // Keep recurring chains alive even after exhausting transient retries.
+            scheduleRecurringFollowUp(syncMode)
         }
 
-        result
+        finalResult
+    }
+
+    private fun scheduleRecurringFollowUp(syncMode: String) {
+        when (syncMode) {
+            SYNC_MODE_STEPS -> schedule2HourStepSync(applicationContext)
+            SYNC_MODE_SLEEP -> scheduleSleepFollowUp(applicationContext)
+            SYNC_MODE_CORRECTION -> scheduleHistoryFollowUp(applicationContext)
+            SYNC_MODE_ALL -> {
+                schedule2HourStepSync(applicationContext)
+                scheduleSleepFollowUp(applicationContext)
+                scheduleHistoryFollowUp(applicationContext)
+            }
+        }
     }
 
     companion object {
@@ -71,6 +96,7 @@ class HealthSyncWorker(context: Context, workerParams: WorkerParameters) :
         const val SYNC_MODE_SLEEP = "sleep"
         const val SYNC_MODE_HISTORY = "history"
         const val SYNC_MODE_CORRECTION = "correction"
+        internal const val MAX_RETRY_ATTEMPTS = 3
 
         private const val WORK_NAME_PERIODIC_SYNC = "HealthPeriodicSync"
 
@@ -89,11 +115,10 @@ class HealthSyncWorker(context: Context, workerParams: WorkerParameters) :
         }
 
         fun schedule2HourStepSync(context: Context) {
-            // Cancel legacy unanchored periodic work if present
             try {
                 WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME_PERIODIC_SYNC)
             } catch (e: Exception) {
-                Log.w("HealthSyncWorker", "Could not cancel legacy periodic work", e)
+                AppLogger.w("HealthSyncWorker", "Could not cancel legacy periodic work", e)
             }
 
             val target = getNext2HourSlotTarget()
@@ -157,6 +182,7 @@ class HealthSyncWorker(context: Context, workerParams: WorkerParameters) :
             syncMode: String = SYNC_MODE_HISTORY
         ) {
             val request = OneTimeWorkRequestBuilder<HealthSyncWorker>()
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
                 .setInputData(workDataOf(
                     KEY_SYNC_MODE to syncMode,
                     KEY_HISTORY_START_OFFSET to startOffset
@@ -178,7 +204,6 @@ class HealthSyncWorker(context: Context, workerParams: WorkerParameters) :
                 set(Calendar.SECOND, 0)
                 set(Calendar.MILLISECOND, 0)
 
-                // If the target is in the past (today), add 1 day to target tomorrow at that hour.
                 if (!after(now)) add(Calendar.DAY_OF_YEAR, 1)
             }
         }
@@ -196,12 +221,11 @@ class HealthSyncWorker(context: Context, workerParams: WorkerParameters) :
         private fun enqueueUniqueSync(context: Context, uniqueName: String, tag: String, delayMs: Long, syncMode: String) {
             val request = OneTimeWorkRequestBuilder<HealthSyncWorker>()
                 .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
                 .setInputData(workDataOf(KEY_SYNC_MODE to syncMode))
                 .addTag(tag)
                 .build()
 
-            // Each run is named by its target slot. That lets a running job enqueue the next
-            // target slot while KEEP prevents duplicates when the app is opened repeatedly.
             WorkManager.getInstance(context).enqueueUniqueWork(
                 uniqueName,
                 ExistingWorkPolicy.KEEP,

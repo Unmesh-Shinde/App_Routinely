@@ -29,19 +29,71 @@ data class PersonalizedRda(
     }
 
     fun calculateRdaPercentage(nutrientName: String, valueStr: String): Pair<Int, String?> {
-        val target = getTargetForNutrient(nutrientName) ?: return Pair(0, null)
+        val key = nutrientName.lowercase().trim()
+        val target = getTargetForNutrient(key) ?: return Pair(0, null)
+        val targetUnit = getCanonicalUnit(key) ?: return Pair(0, null)
         if (target <= 0.0) return Pair(0, null)
 
-        val match = Regex("""(\d+(?:\.\d+)?)""").find(valueStr)
-        val num = match?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: return Pair(0, null)
+        val match = Regex("""^\s*(\d+(?:\.\d+)?)\s*([a-zA-Zµμ]+)?""").find(valueStr)
+        val rawNum = match?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: return Pair(0, null)
+        val rawUnit = match.groupValues.getOrNull(2)?.lowercase().orEmpty()
+        val normalizedUnit = when (rawUnit) {
+            "" -> targetUnit
+            "g", "gram", "grams" -> "g"
+            "mg", "milligram", "milligrams" -> "mg"
+            "mcg", "µg", "μg", "ug", "microgram", "micrograms" -> "mcg"
+            else -> return Pair(0, null)
+        }
+        val num = convertUnit(rawNum, normalizedUnit, targetUnit)
 
+        val suffix = if (key in UPPER_LIMIT_NUTRIENTS) "Limit" else "Goal"
         if (num <= 0.0) {
-            return Pair(0, "0% Goal")
+            return Pair(0, "0% $suffix")
         }
 
-        val pct = ((num / target) * 100).roundToInt().coerceIn(1, 100)
-        val label = "$pct% Goal"
-        return Pair(pct, label)
+        val rawPct = ((num / target) * 100.0).roundToInt().coerceAtLeast(1)
+        val barPct = rawPct.coerceIn(1, 100)
+        return Pair(barPct, "$rawPct% $suffix")
+    }
+
+    private fun getCanonicalUnit(key: String): String? = when (key) {
+        "carbohydrates", "carbs", "protein", "fat", "dietary fiber", "fiber",
+        "leucine", "isoleucine", "valine", "lysine", "methionine", "phenylalanine",
+        "threonine", "tryptophan", "histidine",
+        "saturated fat", "monounsaturated fat", "polyunsaturated fat",
+        "net carbs", "total sugars", "added sugars", "omega-3", "omega-6" -> "g"
+        "vitamin c", "vitamin b6", "choline",
+        "calcium", "iron", "potassium", "sodium", "zinc", "magnesium", "phosphorus",
+        "cholesterol", "polyphenols", "sulforaphane" -> "mg"
+        "vitamin a", "vitamin d", "vitamin b12", "folate", "folic acid", "vitamin k2",
+        "selenium", "lycopene", "lutein", "lutein & zeaxanthin", "beta-carotene" -> "mcg"
+        else -> null
+    }
+
+    companion object {
+        private val UPPER_LIMIT_NUTRIENTS = setOf(
+            "sodium",
+            "saturated fat",
+            "total sugars",
+            "added sugars",
+            "cholesterol"
+        )
+    }
+
+    private fun convertUnit(value: Double, fromUnit: String, toUnit: String): Double {
+        if (fromUnit == toUnit) return value
+        val grams = when (fromUnit) {
+            "g" -> value
+            "mg" -> value / 1_000.0
+            "mcg" -> value / 1_000_000.0
+            else -> return value
+        }
+        return when (toUnit) {
+            "g" -> grams
+            "mg" -> grams * 1_000.0
+            "mcg" -> grams * 1_000_000.0
+            else -> value
+        }
     }
 }
 
@@ -85,16 +137,20 @@ object PersonalizedRdaCalculator {
             "phosphorus" to 700.0
         )
 
+        // WHO/FAO/UNU adult indispensable amino acid requirements (mg/kg/day), stored in grams.
+        fun aminoGrams(mgPerKgDay: Double): Double =
+            Math.round((weight * mgPerKgDay / 1000.0) * 100.0) / 100.0
+
         val aminoAcids = mapOf(
-            "leucine" to Math.round((proteinG * 0.08) * 10.0) / 10.0,
-            "isoleucine" to Math.round((proteinG * 0.04) * 10.0) / 10.0,
-            "valine" to Math.round((proteinG * 0.05) * 10.0) / 10.0,
-            "lysine" to Math.round((proteinG * 0.06) * 10.0) / 10.0,
-            "methionine" to Math.round((proteinG * 0.025) * 10.0) / 10.0,
-            "phenylalanine" to Math.round((proteinG * 0.045) * 10.0) / 10.0,
-            "threonine" to Math.round((proteinG * 0.035) * 10.0) / 10.0,
-            "tryptophan" to Math.round((proteinG * 0.012) * 10.0) / 10.0,
-            "histidine" to Math.round((proteinG * 0.025) * 10.0) / 10.0
+            "leucine" to aminoGrams(39.0),
+            "isoleucine" to aminoGrams(20.0),
+            "valine" to aminoGrams(26.0),
+            "lysine" to aminoGrams(30.0),
+            "methionine" to aminoGrams(10.4),
+            "phenylalanine" to aminoGrams(25.0),
+            "threonine" to aminoGrams(15.0),
+            "tryptophan" to aminoGrams(4.0),
+            "histidine" to aminoGrams(10.0)
         )
 
         val otherNutrients = mapOf(
@@ -109,6 +165,7 @@ object PersonalizedRdaCalculator {
             "omega-6" to 14.0,
             "polyphenols" to 500.0,
             "lycopene" to 10000.0,
+            "lutein" to 10000.0,
             "lutein & zeaxanthin" to 10000.0,
             "beta-carotene" to 3000.0,
             "sulforaphane" to 15.0

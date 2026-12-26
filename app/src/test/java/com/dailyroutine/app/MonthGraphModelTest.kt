@@ -75,5 +75,24 @@ class MonthGraphModelTest {
         assertEquals(1, month.barValues.size)
         assertEquals(goalLine, month.goalLines.single())
     }
+
+    @Test
+    fun oldestSyncedDate_normalizesToStartOfDayAndSpansHistoryDaysInclusively() {
+        val today = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 26, 23, 59, 59)
+            set(java.util.Calendar.MILLISECOND, 999)
+        }
+        val oldest = HistoryDateOrder.oldestSyncedDate(180, today)
+        assertEquals(0, oldest.get(java.util.Calendar.HOUR_OF_DAY))
+        assertEquals(0, oldest.get(java.util.Calendar.MINUTE))
+        assertEquals(0, oldest.get(java.util.Calendar.SECOND))
+        assertEquals(0, oldest.get(java.util.Calendar.MILLISECOND))
+        val todayMidnight = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 26, 0, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val diffDays = Math.round((todayMidnight.timeInMillis - oldest.timeInMillis) / 86_400_000.0).toInt()
+        assertEquals(179, diffDays)
+    }
 }
 

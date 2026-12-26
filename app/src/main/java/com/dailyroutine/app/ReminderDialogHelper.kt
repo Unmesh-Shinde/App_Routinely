@@ -182,12 +182,11 @@ object ReminderDialogHelper {
             val dishType = etDishType.text.toString().trim()
             val ingredients = etIngredients.text.toString().trim()
 
-            if (!isInterval && days.isEmpty()) {
+            val isMonthly = spinnerFrequency.selectedItemPosition == 1
+            if (!isInterval && !isMonthly && days.isEmpty()) {
                 Toast.makeText(context, "Select at least one day", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-
-            val isMonthly = spinnerFrequency.selectedItemPosition == 1
             val dayOfMonth = etDayOfMonth.text.toString().toIntOrNull()?.coerceIn(1, 31) ?: 1
 
             // ── DUPLICATE CHECK ──

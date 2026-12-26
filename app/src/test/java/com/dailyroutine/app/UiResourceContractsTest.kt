@@ -273,7 +273,7 @@ class UiResourceContractsTest {
 
         assertTrue(settings.contains("showVerifyPinDialog(\"Confirm PIN to use PIN unlock\")"))
         assertTrue(settings.contains("showVerifyPinDialog(\"Confirm PIN to use biometric unlock\")"))
-        assertTrue(settings.contains("UserSettingsStore.verifyManualPin(this, input.editText.text.toString())"))
+        assertTrue(settings.contains("UserSettingsStore.verifyManualPin(this@SettingsActivity, input.editText.text.toString())"))
 		assertEquals(5, countOccurrences(settings, "createPinInput("))
 		assertTrue(settings.contains("inputType = InputType.TYPE_CLASS_NUMBER"))
 		assertTrue(settings.contains("transformationMethod = PinMaskTransformationMethod()"))

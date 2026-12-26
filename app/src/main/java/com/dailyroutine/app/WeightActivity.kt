@@ -200,48 +200,95 @@ class WeightActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val idealWeight = ProfileHealthMetricsCalculator.calculate(this@WeightActivity)?.idealWeightKg
             val rv = findViewById<RecyclerView>(R.id.rvMonthlyWeight)
-            val today = Calendar.getInstance()
-            val startRange = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -(HealthDataManager.SYNC_HISTORY_DAYS - 1)) }
-            
-            // 🚀 BATCH FETCH
-            val metricsMap = healthDataManager.getMetricsMap(dateFormatter.format(startRange.time), dateFormatter.format(today.time))
+            val weightColor = ContextCompat.getColor(this@WeightActivity, R.color.graphWeight)
 
-            // 🚀 BACKGROUND PRE-CALCULATION
-            val monthDataList = mutableListOf<MonthData>()
-            val oldestSyncedDay = Calendar.getInstance().apply {
-                add(Calendar.DAY_OF_YEAR, -(HealthDataManager.SYNC_HISTORY_DAYS - 1))
-            }
-            val calendar = oldestSyncedDay.clone() as Calendar
-            calendar.set(Calendar.DAY_OF_MONTH, 1)
+            val monthDataList = withContext(Dispatchers.IO) {
+                val today = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }
+                val oldestSyncedDay = HistoryDateOrder.oldestSyncedDate(HealthDataManager.SYNC_HISTORY_DAYS, today)
+                val metricsMap = healthDataManager.getMetricsMap(dateFormatter.format(oldestSyncedDay.time), dateFormatter.format(today.time))
 
-            val monthFormatter = SimpleDateFormat("MMMM", Locale.US)
-            val yearFormatter = SimpleDateFormat("yyyy", Locale.US)
-            val rangeFormatter = SimpleDateFormat("dd MMM", Locale.US)
+                val result = mutableListOf<MonthData>()
+                val calendar = oldestSyncedDay.clone() as Calendar
+                calendar.firstDayOfWeek = Calendar.MONDAY
+                calendar.set(Calendar.DAY_OF_MONTH, 1)
 
-            while (!calendar.after(today)) {
-                val monthName = monthFormatter.format(calendar.time)
-                val year = yearFormatter.format(calendar.time)
-                val currentMonth = calendar.get(Calendar.MONTH)
-                val isCurrentMonth = calendar.get(Calendar.YEAR) == today.get(Calendar.YEAR) && currentMonth == today.get(Calendar.MONTH)
+                val monthFormatter = SimpleDateFormat("MMMM", Locale.US)
+                val yearFormatter = SimpleDateFormat("yyyy", Locale.US)
+                val rangeFormatter = SimpleDateFormat("dd MMM", Locale.US)
 
-                val barItems = mutableListOf<BarItem>()
-                var weekIndex = 1
+                while (!calendar.after(today)) {
+                    val monthName = monthFormatter.format(calendar.time)
+                    val year = yearFormatter.format(calendar.time)
+                    val currentMonth = calendar.get(Calendar.MONTH)
+                    val isCurrentMonth = calendar.get(Calendar.YEAR) == today.get(Calendar.YEAR) && currentMonth == today.get(Calendar.MONTH)
 
-                if (isCurrentMonth) {
-                    HistoryDateOrder.monthWeeksForMonthlyView(calendar, today).forEach { week ->
-                        var weekSum = 0.0
-                        var count = 0
+                    val barItems = mutableListOf<BarItem>()
+                    var weekIndex = 1
 
-                        if (week.isComplete) {
-                            week.dates.forEach { day ->
-                                val dateKey = dateFormatter.format(day.time)
-                                if (!day.before(oldestSyncedDay) && !day.after(today)) {
-                                    val w = metricsMap[dateKey]?.weightKg ?: healthDataManager.getWeight(dateKey)
-                                    if (w > 0) {
-                                        weekSum += w
-                                        count++
+                    if (isCurrentMonth) {
+                        HistoryDateOrder.monthWeeksForMonthlyView(calendar, today).forEach { week ->
+                            var weekSum = 0.0
+                            var count = 0
+
+                            if (week.isComplete) {
+                                week.dates.forEach { day ->
+                                    val dateKey = dateFormatter.format(day.time)
+                                    if (!day.before(oldestSyncedDay) && !day.after(today)) {
+                                        val w = metricsMap[dateKey]?.weightKg ?: healthDataManager.getWeight(dateKey)
+                                        if (w > 0) {
+                                            weekSum += w
+                                            count++
+                                        }
                                     }
                                 }
+                            }
+
+                            val avgWeight = if (count > 0) weekSum / count else 0.0
+                            val height = (avgWeight * 250 / 150.0).toInt().coerceIn(if (avgWeight > 0) 2 else 0, 250)
+
+                            barItems.add(BarItem(BarData(
+                                label = "Week $weekIndex",
+                                date = rangeFormatter.format(week.start.time),
+                                valueDisplay = if (avgWeight > 0) "%.0f kg".format(Locale.US, avgWeight) else "-",
+                                heightPx = dpToPx(height),
+                                color = weightColor,
+                                backgroundRes = R.drawable.bg_weight_bar,
+                                isEmpty = avgWeight <= 0
+                            )))
+                            weekIndex++
+                        }
+
+                        calendar.add(Calendar.MONTH, 1)
+                        calendar.set(Calendar.DAY_OF_MONTH, 1)
+                        if (barItems.isNotEmpty()) {
+                            result.add(MonthData(monthName, year, barItems, weightGoalLines(idealWeight)))
+                        }
+                        continue
+                    }
+
+                    while (calendar.get(Calendar.MONTH) == currentMonth) {
+                        var weekSum = 0.0
+                        var count = 0
+                        val weekStart = calendar.time
+
+                        var isWeekOver = false
+                        while (!isWeekOver) {
+                            val dateKey = dateFormatter.format(calendar.time)
+                            if (!calendar.before(oldestSyncedDay) && !calendar.after(today)) {
+                                val w = metricsMap[dateKey]?.weightKg ?: healthDataManager.getWeight(dateKey)
+                                if (w > 0) {
+                                    weekSum += w
+                                    count++
+                                }
+                            }
+                            val isSunday = calendar.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY
+                            calendar.add(Calendar.DAY_OF_YEAR, 1)
+                            val isNewMonth = calendar.get(Calendar.MONTH) != currentMonth
+                            val isAfterToday = calendar.after(today)
+                            if (isSunday || isNewMonth || isAfterToday) {
+                                isWeekOver = true
                             }
                         }
 
@@ -250,70 +297,25 @@ class WeightActivity : AppCompatActivity() {
 
                         barItems.add(BarItem(BarData(
                             label = "Week $weekIndex",
-                            date = rangeFormatter.format(week.start.time),
-                            valueDisplay = if (avgWeight > 0) "%.0f kg".format(avgWeight) else "-",
+                            date = rangeFormatter.format(weekStart),
+                            valueDisplay = if (avgWeight > 0) "%.0f kg".format(Locale.US, avgWeight) else "-",
                             heightPx = dpToPx(height),
-                            color = ContextCompat.getColor(this@WeightActivity, R.color.graphWeight),
+                            color = weightColor,
                             backgroundRes = R.drawable.bg_weight_bar,
                             isEmpty = avgWeight <= 0
                         )))
                         weekIndex++
                     }
-
-                    calendar.add(Calendar.MONTH, 1)
-                    calendar.set(Calendar.DAY_OF_MONTH, 1)
                     if (barItems.isNotEmpty()) {
-                        monthDataList.add(MonthData(monthName, year, barItems, weightGoalLines(idealWeight)))
+                        result.add(MonthData(monthName, year, barItems, weightGoalLines(idealWeight)))
                     }
-                    continue
                 }
-
-                while (calendar.get(Calendar.MONTH) == currentMonth) {
-                    var weekSum = 0.0
-                    var count = 0
-                    val weekStart = calendar.time
-
-                    var daysInThisWeek = 0
-                    while (daysInThisWeek < 7 && calendar.get(Calendar.MONTH) == currentMonth) {
-                        val dateKey = dateFormatter.format(calendar.time)
-                        if (!calendar.before(oldestSyncedDay) && !calendar.after(today)) {
-                            val w = metricsMap[dateKey]?.weightKg ?: healthDataManager.getWeight(dateKey)
-                            if (w > 0) {
-                                weekSum += w
-                                count++
-                            }
-                        }
-                        calendar.add(Calendar.DAY_OF_YEAR, 1)
-                        daysInThisWeek++
-                        if (calendar.after(today)) {
-                            break
-                        }
-                    }
-
-                    val avgWeight = if (count > 0) weekSum / count else 0.0
-                    val height = (avgWeight * 250 / 150.0).toInt().coerceIn(2, 250)
-
-                    barItems.add(BarItem(BarData(
-                        label = "Week $weekIndex",
-                        date = rangeFormatter.format(weekStart),
-                        valueDisplay = if (avgWeight > 0) "%.0f kg".format(avgWeight) else "-",
-                        heightPx = dpToPx(height),
-                        color = ContextCompat.getColor(this@WeightActivity, R.color.graphWeight),
-                        backgroundRes = R.drawable.bg_weight_bar,
-                        isEmpty = avgWeight <= 0
-                    )))
-                    weekIndex++
-                }
-                if (barItems.isNotEmpty()) {
-                    monthDataList.add(MonthData(monthName, year, barItems, weightGoalLines(idealWeight)))
-                }
+                result
             }
 
-            withContext(Dispatchers.Main) {
-                rv.adapter = MonthGraphAdapter(monthDataList.asReversed())
-                rv.onFlingListener = null
-                androidx.recyclerview.widget.PagerSnapHelper().attachToRecyclerView(rv)
-            }
+            rv.adapter = MonthGraphAdapter(monthDataList.asReversed())
+            rv.onFlingListener = null
+            androidx.recyclerview.widget.PagerSnapHelper().attachToRecyclerView(rv)
         }
     }
 

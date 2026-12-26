@@ -57,4 +57,16 @@ class GeminiClientNutritionParsingTest {
         assertEquals(3, Meal(calories = 3, nutritionInfo = MealNutritionInfo(calories = null)).displayCalories)
         assertNull(Meal(nutritionInfo = MealNutritionInfo()).displayCalories)
     }
+
+    @Test
+    fun parseMealNutritionResponse_usesMidpointForRangesAndCapsImplausibleMacros() {
+        val nutrition = GeminiClient.parseMealNutritionResponse(
+            JSONObject("""{"total_calories":"100-150 kcal","carbs_g":2500,"protein_g":"20 to 30 g","fat_g":15}""")
+        )
+
+        assertEquals(125, nutrition.calories)
+        assertNull(nutrition.carbsG)
+        assertEquals(25.0, nutrition.proteinG!!, 0.001)
+        assertEquals(15.0, nutrition.fatG!!, 0.001)
+    }
 }

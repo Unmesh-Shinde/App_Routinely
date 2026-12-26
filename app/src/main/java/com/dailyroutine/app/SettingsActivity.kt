@@ -28,7 +28,6 @@ import com.google.android.material.switchmaterial.SwitchMaterial
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
@@ -51,7 +50,8 @@ class SettingsActivity : AppCompatActivity() {
 	private lateinit var tvDriveBackupStatus: TextView
 	private var pendingDriveAction: DriveAction? = null
 	private val driveAuthorizationLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-		if (result.resultCode != RESULT_OK || result.data == null) {
+		val data = result.data
+		if (result.resultCode != RESULT_OK || data == null) {
 			pendingDriveAction = null
 			setDriveButtonsEnabled(true)
 			showDriveResult(
@@ -62,7 +62,7 @@ class SettingsActivity : AppCompatActivity() {
 		}
 		try {
 			val token = Identity.getAuthorizationClient(this)
-				.getAuthorizationResultFromIntent(result.data!!).accessToken
+				.getAuthorizationResultFromIntent(data).accessToken
 			if (token.isNullOrBlank()) throw IllegalStateException(GoogleDriveBackupMessages.authorizationUnavailableMessage)
 			continueDriveAction(token)
 		} catch (error: Exception) {
@@ -176,8 +176,15 @@ class SettingsActivity : AppCompatActivity() {
 		Identity.getAuthorizationClient(this).authorize(request)
 			.addOnSuccessListener { result ->
 				if (result.hasResolution()) {
+					val resolutionIntent = result.pendingIntent
+					if (resolutionIntent == null) {
+						pendingDriveAction = null
+						setDriveButtonsEnabled(true)
+						showDriveResult(GoogleDriveBackupMessages.authorizationIncompleteTitle, GoogleDriveBackupMessages.authorizationUnavailableMessage)
+						return@addOnSuccessListener
+					}
 					try {
-						driveAuthorizationLauncher.launch(IntentSenderRequest.Builder(result.pendingIntent!!).build())
+						driveAuthorizationLauncher.launch(IntentSenderRequest.Builder(resolutionIntent).build())
 					} catch (error: Exception) {
 						pendingDriveAction = null
 						setDriveButtonsEnabled(true)
@@ -411,11 +418,18 @@ class SettingsActivity : AppCompatActivity() {
 			getSharedPreferences("health_data_pref", MODE_PRIVATE).edit().clear().apply()
 			getSharedPreferences("routine_progress_pref", MODE_PRIVATE).edit().clear().apply()
 			getSharedPreferences("wellness_score_pref", MODE_PRIVATE).edit().clear().apply()
+			getSharedPreferences(WellnessScoreManager.PREFS_NAME, MODE_PRIVATE).edit().clear().apply()
 			getSharedPreferences("HealthBackfillPrefs", MODE_PRIVATE).edit().clear().apply()
+			getSharedPreferences("sync_logs_pref", MODE_PRIVATE).edit().clear().apply()
+			getSharedPreferences("app_prefs", MODE_PRIVATE).edit()
+				.remove("room_health_metrics_backfill_done")
+				.remove("room_health_metrics_backfill_schema_v")
+				.apply()
 
-			CoroutineScope(Dispatchers.IO).launch {
-                RoutinelyDatabase.getInstance(this@SettingsActivity).dailyHealthMetricDao().deleteAll()
+			lifecycleScope.launch(Dispatchers.IO) {
+				RoutinelyDatabase.getInstance(this@SettingsActivity).dailyHealthMetricDao().deleteAll()
 				withContext(Dispatchers.Main) {
+					if (isFinishing || isDestroyed) return@withContext
 					val message = if (includeCache) "Selected data & AI cache cleared successfully." else "Selected logged lists cleared successfully."
 					Toast.makeText(this@SettingsActivity, message, Toast.LENGTH_SHORT).show()
 				}
@@ -516,6 +530,20 @@ class SettingsActivity : AppCompatActivity() {
 
 			if (enabled) {
 				enableLockWithSelectedMethod()
+			} else if (UserSettingsStore.hasManualPin(this)) {
+				switchAppLock.isChecked = true
+				showVerifyPinDialog(
+					title = "Confirm PIN to turn off App Lock",
+					onVerified = {
+						UserSettingsStore.setAppLockEnabled(this, false)
+						switchAppLock.isChecked = false
+						AppLockCoordinator.markLockSettingsChanged(false)
+						updateLockSummary()
+					},
+					onCancelled = {
+						switchAppLock.isChecked = UserSettingsStore.isAppLockEnabled(this)
+					}
+				)
 			} else {
 				UserSettingsStore.setAppLockEnabled(this, false)
 				AppLockCoordinator.markLockSettingsChanged(false)
@@ -526,10 +554,7 @@ class SettingsActivity : AppCompatActivity() {
 		btnChangePin.setOnClickListener {
 			showSetPinDialog(
 				onSaved = {
-					UserSettingsStore.setLockMethod(this, UserSettingsStore.LOCK_METHOD_PIN)
-					methodGroup.check(R.id.radioUnlockPin)
-					AppLockCoordinator.markLockSettingsChanged(UserSettingsStore.isAppLockEnabled(this))
-					updateLockSummary()
+					applyUnlockMethod(methodGroup, UserSettingsStore.LOCK_METHOD_PIN)
 					Toast.makeText(this, "PIN saved", Toast.LENGTH_SHORT).show()
 				}
 			)
@@ -539,11 +564,17 @@ class SettingsActivity : AppCompatActivity() {
 	private fun applyUnlockMethod(group: RadioGroup, method: String) {
 		UserSettingsStore.setLockMethod(this, method)
 		AppLockCoordinator.markLockSettingsChanged(UserSettingsStore.isAppLockEnabled(this))
+		group.setOnCheckedChangeListener(null)
 		group.check(if (method == UserSettingsStore.LOCK_METHOD_BIOMETRIC) R.id.radioUnlockBiometric else R.id.radioUnlockPin)
+		setupLockSettings()
 		updateLockSummary()
 	}
 
-	private fun showVerifyPinDialog(title: String, onVerified: () -> Unit) {
+	private fun showVerifyPinDialog(
+		title: String,
+		onCancelled: () -> Unit = { restoreUnlockMethodSelection(findViewById(R.id.radioGroupUnlockMethod)) },
+		onVerified: () -> Unit
+	) {
 		val input = createPinInput("Enter your current PIN")
 		val container = LinearLayout(this).apply {
 			orientation = LinearLayout.VERTICAL
@@ -554,19 +585,28 @@ class SettingsActivity : AppCompatActivity() {
 			.setTitle(title)
 			.setView(container)
 			.setPositiveButton("Continue", null)
-			.setNegativeButton("Cancel") { _, _ -> restoreUnlockMethodSelection(findViewById(R.id.radioGroupUnlockMethod)) }
+			.setNegativeButton("Cancel") { _, _ -> onCancelled() }
 			.create()
 		dialog.setOnShowListener {
-			dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-				if (UserSettingsStore.verifyManualPin(this, input.editText.text.toString())) {
-					dialog.dismiss()
-					onVerified()
-				} else {
-					input.editText.error = "Enter the correct current PIN"
+			val positiveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+			positiveButton.setOnClickListener {
+				positiveButton.isEnabled = false
+				lifecycleScope.launch {
+					val valid = withContext(Dispatchers.Default) {
+						UserSettingsStore.verifyManualPin(this@SettingsActivity, input.editText.text.toString())
+					}
+					if (isFinishing || isDestroyed) return@launch
+					positiveButton.isEnabled = true
+					if (valid) {
+						dialog.dismiss()
+						onVerified()
+					} else {
+						input.editText.error = "Enter the correct current PIN"
+					}
 				}
 			}
 		}
-		dialog.setOnCancelListener { restoreUnlockMethodSelection(findViewById(R.id.radioGroupUnlockMethod)) }
+		dialog.setOnCancelListener { onCancelled() }
 		dialog.show()
 	}
 
@@ -663,20 +703,42 @@ class SettingsActivity : AppCompatActivity() {
 			.create()
 
 		dialog.setOnShowListener {
-			dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+			val positiveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+			positiveButton.setOnClickListener {
 				val previous = oldPin?.editText?.text?.toString().orEmpty()
 				val first = pin.editText.text.toString()
 				val second = confirm.editText.text.toString()
-				when {
-					hasExistingPin && !UserSettingsStore.verifyManualPin(this, previous) -> oldPin?.editText?.error = "Enter the correct current PIN"
-					!first.matches(Regex("\\d{6}")) -> pin.editText.error = "Enter exactly 6 digits"
-					hasExistingPin && UserSettingsStore.verifyManualPin(this, first) -> pin.editText.error = "Choose a new PIN that is different from your current PIN"
-					UserSettingsStore.isManualPinPreviouslyUsed(this, first) -> pin.editText.error = "You cannot reuse your last PIN. Choose a new PIN"
-					first != second -> confirm.editText.error = "PINs do not match"
-					first == "000000" || first == "123456" -> pin.editText.error = "Choose a less obvious PIN"
-					UserSettingsStore.setManualPin(this, first, hint.text.toString()) -> {
-						dialog.dismiss()
-						onSaved()
+				if (!first.matches(Regex("\\d{6}"))) {
+					pin.editText.error = "Enter exactly 6 digits"
+					return@setOnClickListener
+				}
+				if (first != second) {
+					confirm.editText.error = "PINs do not match"
+					return@setOnClickListener
+				}
+				if (first == "000000" || first == "123456") {
+					pin.editText.error = "Choose a less obvious PIN"
+					return@setOnClickListener
+				}
+				positiveButton.isEnabled = false
+				lifecycleScope.launch {
+					if (hasExistingPin && !UserSettingsStore.verifyManualPinAsync(this@SettingsActivity, previous)) {
+						if (isFinishing || isDestroyed) return@launch
+						positiveButton.isEnabled = true
+						oldPin?.editText?.error = "Enter the correct current PIN"
+						return@launch
+					}
+					val saveError = UserSettingsStore.trySetManualPinAsync(this@SettingsActivity, first, hint.text.toString())
+					if (isFinishing || isDestroyed) return@launch
+					positiveButton.isEnabled = true
+					when (saveError) {
+						null -> {
+							dialog.dismiss()
+							onSaved()
+						}
+						"same" -> pin.editText.error = "Choose a new PIN that is different from your current PIN"
+						"reused" -> pin.editText.error = "You cannot reuse your last PIN. Choose a new PIN"
+						else -> pin.editText.error = "Enter exactly 6 digits"
 					}
 				}
 			}

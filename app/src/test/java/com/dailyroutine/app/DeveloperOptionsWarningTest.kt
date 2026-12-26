@@ -28,4 +28,14 @@ class DeveloperOptionsWarningTest {
 
         assertFalse(DeveloperOptionsWarning.areEnabled(context))
     }
+
+    @Test
+    fun dismiss_persistsPreferenceAcrossReads() {
+        context.getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        assertFalse(DeveloperOptionsWarning.isDismissed(context))
+
+        DeveloperOptionsWarning.dismiss(context)
+
+        assertTrue(DeveloperOptionsWarning.isDismissed(context))
+    }
 }

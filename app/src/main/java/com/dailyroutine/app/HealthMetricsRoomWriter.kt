@@ -1,7 +1,6 @@
 package com.dailyroutine.app
 
 import android.content.Context
-import android.util.Log
 
 class HealthMetricsRoomWriter(internal val repository: HealthMetricsRepository) {
 
@@ -56,7 +55,7 @@ class HealthMetricsRoomWriter(internal val repository: HealthMetricsRepository) 
             block()
             true
         } catch (e: Exception) {
-            Log.w(TAG, "Room write failed for $label on $date", e)
+            AppLogger.w(TAG, "Room write failed for $label on $date", e)
             false
         }
     }

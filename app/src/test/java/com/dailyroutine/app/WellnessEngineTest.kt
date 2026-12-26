@@ -273,5 +273,25 @@ class WellnessEngineTest {
         assertTrue(insight?.message?.contains("Great job") == true)
         assertEquals("positive", insight?.type)
     }
+
+    @Test
+    fun calculateActiveBurnForDate_doesNotDoubleCountWorkoutWithSyncedActiveCalories() {
+        val date = "2026-07-09"
+        HealthDataManager(context).saveHistoricalActiveCalories(date, 500.0)
+        val exercise = Exercise(id = 42, name = "Jumping Jacks", sets = 3, reps = "10 min", intensity = 50)
+        PlanManager(context).saveExerciseForDate(date, exercise)
+        RoutineProgressStore.setDoneStatus(context, date, exercise.id, true)
+
+        val burn = WellnessEngine.calculateActiveBurnForDate(context, date, steps = 10000, weight = 70.0)
+        assertEquals(500.0, burn, 0.001)
+    }
+
+    @Test
+    fun resolveActiveBurn_usesMaxWhenSyncedOrTotalPresentAndSumsForEstimatedWalking() {
+        assertEquals(500.0, WellnessEngine.resolveActiveBurn(500.0, 0.0, 300.0, 120.0), 0.001)
+        assertEquals(620.0, WellnessEngine.resolveActiveBurn(500.0, 0.0, 300.0, 620.0), 0.001)
+        assertEquals(400.0, WellnessEngine.resolveActiveBurn(0.0, 400.0, 300.0, 120.0), 0.001)
+        assertEquals(420.0, WellnessEngine.resolveActiveBurn(0.0, 0.0, 300.0, 120.0), 0.001)
+    }
 }
 

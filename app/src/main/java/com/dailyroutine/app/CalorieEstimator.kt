@@ -16,6 +16,8 @@ object CalorieEstimator {
     private const val PREFS_LEARNED_MEALS = "learned_meal_nutrition_store"
     private const val SIMILARITY_THRESHOLD = 0.95
     private const val LEARNED_KEY_PREFIX = "learned|v3|t="
+    private const val META_LRU_ORDER_KEY = "__meta_lru_order"
+    private const val MAX_LEARNED_ENTRIES = 500
 
     fun clearSmartCache(context: Context) {
         context.getSharedPreferences(PREFS_LEARNED_MEALS, Context.MODE_PRIVATE).edit().clear().apply()
@@ -24,15 +26,28 @@ object CalorieEstimator {
     fun saveLearnedMeal(context: Context, title: String, description: String, nutrition: MealNutritionInfo) {
         if (!nutrition.hasAnyNutrition()) return
         val prefs = context.getSharedPreferences(PREFS_LEARNED_MEALS, Context.MODE_PRIVATE)
-        val jsonStr = Gson().toJson(nutrition)
+        val gson = Gson()
+        val jsonStr = gson.toJson(nutrition)
         val fullKey = buildNormalizedKey(title, description)
-        val titleKey = buildNormalizedKey(title, "")
+        if (fullKey == "$LEARNED_KEY_PREFIX|d=") return
+
+        val order = readLruOrder(prefs, gson)
+        order.remove(fullKey)
+        order.add(fullKey)
 
         val editor = prefs.edit().putString(fullKey, jsonStr)
-        if (titleKey.isNotBlank() && titleKey != fullKey) {
-            editor.putString(titleKey, jsonStr)
+        // Evict oldest tracked entries first; fall back to any untracked learned keys if over cap.
+        while (order.size > MAX_LEARNED_ENTRIES) {
+            val oldest = order.removeAt(0)
+            editor.remove(oldest)
         }
-        editor.apply()
+        val untrackedKeys = prefs.all.keys
+            .filter { it.startsWith(LEARNED_KEY_PREFIX) && it !in order && it != fullKey }
+        val totalAfterInsert = order.size + untrackedKeys.size
+        if (totalAfterInsert > MAX_LEARNED_ENTRIES) {
+            untrackedKeys.take(totalAfterInsert - MAX_LEARNED_ENTRIES).forEach { editor.remove(it) }
+        }
+        editor.putString(META_LRU_ORDER_KEY, gson.toJson(order)).apply()
     }
 
     fun getLearnedMealNutrition(context: Context, title: String, description: String): MealNutritionInfo? {
@@ -41,25 +56,44 @@ object CalorieEstimator {
         if (normTitle.isBlank() && normDesc.isBlank()) return null
 
         val prefs = context.getSharedPreferences(PREFS_LEARNED_MEALS, Context.MODE_PRIVATE)
-        val allEntries = prefs.all ?: return null
+        val gson = Gson()
 
+        // 1. Exact normalized (title, description) lookup first.
+        val exactKey = buildNormalizedKey(title, description)
+        val exactRaw = prefs.getString(exactKey, null)
+        if (exactRaw != null) {
+            try {
+                val parsed = gson.fromJson(exactRaw, MealNutritionInfo::class.java)
+                if (parsed != null && parsed.hasAnyNutrition()) {
+                    return enrichMealNutrition(parsed)
+                } else if (parsed != null) {
+                    prefs.edit().remove(exactKey).apply()
+                }
+            } catch (_: Exception) {
+                prefs.edit().remove(exactKey).apply()
+            }
+        }
+
+        // 2. Fuzzy fallback only when normalized description AND numeric tokens match exactly.
+        val allEntries = prefs.all ?: return null
         var bestMatch: MealNutritionInfo? = null
         var highestScore = 0.0
 
         val targetCombined = buildCombinedQuery(normTitle, normDesc)
+        val targetNumbers = extractNumericTokens(targetCombined)
 
         for ((key, rawValue) in allEntries) {
-            if (rawValue !is String) continue
+            if (!key.startsWith(LEARNED_KEY_PREFIX) || rawValue !is String) continue
             val (storedTitle, storedDesc) = extractTitleAndDescFromKey(key)
-            // A title-only or fuzzy-description match can hide nutritionally important edits.
-            // Reuse learned nutrition only when supplied details match after normalization.
-            if (normDesc.isNotBlank() && normDesc != storedDesc) continue
+            // Reject fuzzy matches across differing descriptions (including blank vs non-blank).
+            if (normDesc != storedDesc) continue
             val storedCombined = buildCombinedQuery(storedTitle, storedDesc)
+            if (targetNumbers != extractNumericTokens(storedCombined)) continue
 
             val score = calculateSimilarity(targetCombined, storedCombined)
             if (score >= SIMILARITY_THRESHOLD && score > highestScore) {
                 try {
-                    val parsed = Gson().fromJson(rawValue, MealNutritionInfo::class.java)
+                    val parsed = gson.fromJson(rawValue, MealNutritionInfo::class.java)
                     if (parsed != null && parsed.hasAnyNutrition()) {
                         highestScore = score
                         bestMatch = enrichMealNutrition(parsed)
@@ -71,6 +105,18 @@ object CalorieEstimator {
         }
 
         return bestMatch
+    }
+
+    private fun extractNumericTokens(value: String): List<String> {
+        return Regex("""\d+(?:\.\d+)?""").findAll(value).map { it.value }.toList()
+    }
+
+    private fun readLruOrder(prefs: android.content.SharedPreferences, gson: Gson): MutableList<String> {
+        val raw = prefs.getString(META_LRU_ORDER_KEY, null) ?: return mutableListOf()
+        return runCatching {
+            val arr = gson.fromJson(raw, Array<String>::class.java)
+            arr?.toMutableList() ?: mutableListOf()
+        }.getOrDefault(mutableListOf())
     }
 
     fun getLearnedMealCalories(context: Context, title: String, description: String): Int? {

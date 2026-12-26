@@ -16,13 +16,18 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
-import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 class NutritionPolicyActivity : AppCompatActivity() {
+
+    private var exportInProgress = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -60,28 +65,37 @@ class NutritionPolicyActivity : AppCompatActivity() {
     }
 
     private fun handlePdfDownload() {
-        val pdfFile = NutritionPdfExporter.generatePdf(this)
-        if (pdfFile != null && pdfFile.exists()) {
-            val root = findViewById<View>(android.R.id.content)
-            Snackbar.make(root, "PDF downloaded to Downloads folder", Snackbar.LENGTH_LONG)
-                .setAction("Open") {
-                    try {
-                        val uri: Uri = FileProvider.getUriForFile(
-                            this,
-                            "$packageName.fileprovider",
-                            pdfFile
-                        )
-                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(uri, "application/pdf")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (exportInProgress) return
+        exportInProgress = true
+        Toast.makeText(this, "Generating PDF…", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val pdfFile = withContext(Dispatchers.IO) {
+                NutritionPdfExporter.generatePdf(applicationContext)
+            }
+            exportInProgress = false
+            if (isFinishing || isDestroyed) return@launch
+            if (pdfFile != null && pdfFile.exists()) {
+                val root = findViewById<View>(android.R.id.content)
+                Snackbar.make(root, "PDF downloaded to Downloads folder", Snackbar.LENGTH_LONG)
+                    .setAction("Open") {
+                        try {
+                            val uri: Uri = FileProvider.getUriForFile(
+                                this@NutritionPolicyActivity,
+                                "$packageName.fileprovider",
+                                pdfFile
+                            )
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "application/pdf")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            startActivity(Intent.createChooser(intent, "Open Fair Use Policy PDF"))
+                        } catch (_: Exception) {
+                            Toast.makeText(this@NutritionPolicyActivity, "Downloaded: ${pdfFile.name}", Toast.LENGTH_LONG).show()
                         }
-                        startActivity(Intent.createChooser(intent, "Open Fair Use Policy PDF"))
-                    } catch (e: Exception) {
-                        Toast.makeText(this, "Downloaded: ${pdfFile.name}", Toast.LENGTH_LONG).show()
-                    }
-                }.show()
-        } else {
-            Toast.makeText(this, "Failed to generate PDF. Please try again.", Toast.LENGTH_SHORT).show()
+                    }.show()
+            } else {
+                Toast.makeText(this@NutritionPolicyActivity, "Failed to generate PDF. Please try again.", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 

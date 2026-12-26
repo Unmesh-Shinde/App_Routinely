@@ -2,6 +2,10 @@ import { env, createExecutionContext, waitOnExecutionContext, SELF } from "cloud
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker, {
 	_callGemini,
+	_handleMealCalories,
+	_handleWorkoutMet,
+	_isMealDateInAllowedWindow,
+	_normalizeMealNutritionResult,
 	createMealNutritionPrompt,
 	_getGeminiApiKeys,
 	_getPacificDate,
@@ -17,6 +21,7 @@ function createBudgetBinding(): DurableObjectNamespace {
 	const manualCounts = new Map<string, number>();
 	const manualKindCounts = new Map<string, number>();
 	const mealEditCounts = new Map<string, number>();
+	const workoutMetCounts = new Map<string, number>();
 	const providerCounts = new Map<string, number>();
 	const exhaustedPairs = new Set<string>();
 	return {
@@ -48,6 +53,15 @@ function createBudgetBinding(): DurableObjectNamespace {
 					const kindKey = `${key}|${body.kind}`;
 					manualCounts.set(key, Math.max(0, (manualCounts.get(key) ?? 0) - 1));
 					manualKindCounts.set(kindKey, Math.max(0, (manualKindCounts.get(kindKey) ?? 0) - 1));
+					result = { allowed: true };
+				} else if (body.action === "reserve_workout_met") {
+					const key = `${body.uid}|${body.day}`;
+					const used = workoutMetCounts.get(key) ?? 0;
+					result = { allowed: used < body.limit, used };
+					if (result.allowed) workoutMetCounts.set(key, used + 1);
+				} else if (body.action === "release_workout_met") {
+					const key = `${body.uid}|${body.day}`;
+					workoutMetCounts.set(key, Math.max(0, (workoutMetCounts.get(key) ?? 0) - 1));
 					result = { allowed: true };
 				} else if (body.action === "reserve_provider_attempt") {
 					const used = providerCounts.get(body.day) ?? 0;
@@ -161,10 +175,182 @@ describe("Routinely local-first AI backend", () => {
 		expect(new Date(_getNextPacificMidnight(now)).toISOString()).toBe("2026-11-02T08:00:00.000Z");
 	});
 
-	it("instructs estimates to leave unsupported nutrient maps empty", () => {
+	it("instructs estimates to leave unsupported nutrient maps empty and use typed units", () => {
 		const prompt = createMealNutritionPrompt("Grilled salmon", "120 g salmon with vegetables");
 		expect(prompt).toContain("A zero value is valid");
 		expect(prompt).toContain("do not invent values");
+		expect(prompt).toContain("vitamin_a_mcg");
+		expect(prompt).toContain("never IU");
+		expect(prompt).toContain("histidine_mg");
+		expect(prompt).not.toContain("output example");
+	});
+
+	it("formats typed numeric nutrient maps into client strings, enforces bounds, and drops duplicates", () => {
+		const formatted = _normalizeMealNutritionResult({
+			total_calories: 130,
+			carbs_g: 18,
+			protein_g: 7,
+			fat_g: 3,
+			fiber_g: 5.5,
+			fat_breakdown: { saturated_fat_g: 0.4, omega_3_g: 0.05 },
+			carb_breakdown: { net_carbs_g: 12.5, total_sugars_g: 2 },
+			vitamins: { vitamin_a_mcg: 20, vitamin_d_mcg: 0, vitamin_c_mg: 10, vitamin_b12_mcg: 9999 },
+			minerals: { iron_mg: 1.5, selenium_mcg: 1 },
+			amino_acids: { leucine_mg: 500, histidine_mg: 180 },
+			antioxidants: { polyphenols_mg: 50, lycopene_mcg: 0, lutein_mcg: 150 },
+			other_nutrients: { cholesterol_mg: 0, food_water_content_g: 72, "Saturated Fat": "0.4 g", "Omega-3": "0.05 g" },
+		});
+
+		expect(formatted.fat_breakdown).toEqual({ "Saturated Fat": "0.4 g", "Omega-3": "0.05 g" });
+		expect(formatted.carb_breakdown).toEqual({ "Net Carbs": "12.5 g", "Total Sugars": "2 g" });
+		expect(formatted.vitamins).toEqual({ "Vitamin A": "20 mcg", "Vitamin D": "0 mcg", "Vitamin C": "10 mg" });
+		expect(formatted.minerals).toEqual({ Iron: "1.5 mg", Selenium: "1 mcg" });
+		expect(formatted.amino_acids).toEqual({ Leucine: "500 mg", Histidine: "180 mg" });
+		expect(formatted.antioxidants).toEqual({ Polyphenols: "50 mg", Lycopene: "0 mcg", Lutein: "150 mcg" });
+		expect(formatted.other_nutrients).toEqual({ Cholesterol: "0 mg", "Food Water Content": "72 g" });
+	});
+
+	it("preserves compatibility display-label strings when responseSchema fallback runs", () => {
+		const formatted = _normalizeMealNutritionResult({
+			total_calories: 200,
+			vitamins: { "Vitamin C": "15 mg" },
+			amino_acids: { Leucine: "400 mg" },
+		});
+		expect(formatted.vitamins).toEqual({ "Vitamin C": "15 mg" });
+		expect(formatted.amino_acids).toEqual({ Leucine: "400 mg" });
+	});
+
+	it("rejects missing or unknown request_kind on meal-calories requests", async () => {
+		const testEnv = {
+			GEMINI_API_KEYS_SET1: "test-key",
+			NUTRITION_BUDGET: createBudgetBinding(),
+		} as unknown as Env;
+		for (const payload of [
+			{ title: "Dal", description: "1 bowl" },
+			{ title: "Dal", description: "1 bowl", request_kind: "bypass" },
+		]) {
+			const response = await _handleMealCalories(
+				new IncomingRequest("https://example.com/v1/ai/meal-calories", {
+					method: "POST", headers: { "content-type": "application/json" },
+					body: JSON.stringify(payload),
+				}),
+				testEnv,
+				"user-1",
+			);
+			expect(response.status).toBe(400);
+			expect(await response.json()).toMatchObject({ errorCode: "invalid_request_kind" });
+		}
+	});
+
+	it("rejects rollover calendar dates and out-of-range meal dates", async () => {
+		expect(_isMealDateInAllowedWindow("2026-02-30", "UTC", new Date("2026-02-28T12:00:00Z"))).toBe(false);
+		expect(_isMealDateInAllowedWindow("2099-03-04", "UTC", new Date("2026-12-26T12:00:00Z"))).toBe(false);
+		expect(_isMealDateInAllowedWindow("2026-12-26", "UTC", new Date("2026-12-26T12:00:00Z"))).toBe(true);
+		expect(_isMealDateInAllowedWindow("2026-07-01", "UTC", new Date("2026-12-26T12:00:00Z"))).toBe(true);
+
+		const testEnv = {
+			GEMINI_API_KEYS_SET1: "test-key",
+			NUTRITION_BUDGET: createBudgetBinding(),
+		} as unknown as Env;
+		const rollover = await _handleMealCalories(
+			new IncomingRequest("https://example.com/v1/ai/meal-calories", {
+				method: "POST", headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					title: "Dal", description: "1 bowl", request_kind: "user_initiated",
+					meal_category: "lunch", meal_date: "2026-02-30", operation_kind: "add", meal_timezone: "UTC",
+				}),
+			}),
+			testEnv,
+			"user-1",
+		);
+		expect(rollover.status).toBe(400);
+		expect(await rollover.json()).toMatchObject({ errorCode: "invalid_meal_date" });
+
+		const farFuture = await _handleMealCalories(
+			new IncomingRequest("https://example.com/v1/ai/meal-calories", {
+				method: "POST", headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					title: "Dal", description: "1 bowl", request_kind: "user_initiated",
+					meal_category: "lunch", meal_date: "2099-03-04", operation_kind: "add", meal_timezone: "UTC",
+				}),
+			}),
+			testEnv,
+			"user-1",
+		);
+		expect(farFuture.status).toBe(400);
+		expect(await farFuture.json()).toMatchObject({ errorCode: "meal_date_out_of_range" });
+	});
+
+	it("enforces per-user daily quota on workout MET estimates", async () => {
+		vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+			candidates: [{ content: { parts: [{ text: JSON.stringify({ exercise_family: "cardio", base_met: 6.0 }) }] } }],
+		}), { status: 200, headers: { "content-type": "application/json" } })));
+		const testEnv = {
+			GEMINI_API_KEYS_SET1: "test-key",
+			GEMINI_MAX_UPSTREAM_ATTEMPTS_PER_DAY: "300",
+			NUTRITION_BUDGET: createBudgetBinding(),
+		} as unknown as Env;
+		try {
+			for (let i = 0; i < 20; i++) {
+				const res = await _handleWorkoutMet(
+					new IncomingRequest("https://example.com/v1/ai/workout-met", {
+						method: "POST", headers: { "content-type": "application/json" },
+						body: JSON.stringify({ exercise_name: `Exercise ${i}` }),
+					}),
+					testEnv,
+					"workout-user-1",
+				);
+				expect(res.status).toBe(200);
+			}
+			const blocked = await _handleWorkoutMet(
+				new IncomingRequest("https://example.com/v1/ai/workout-met", {
+					method: "POST", headers: { "content-type": "application/json" },
+					body: JSON.stringify({ exercise_name: "Exercise 21" }),
+				}),
+				testEnv,
+				"workout-user-1",
+			);
+			expect(blocked.status).toBe(429);
+			expect(await blocked.json()).toMatchObject({ errorCode: "ai_daily_limit_reached", scope: "user_budget" });
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("rejects oversized request bodies with 413 before parsing JSON", async () => {
+		const oversized = JSON.stringify({ title: "Dal", description: "x".repeat(17_000), request_kind: "user_initiated", meal_category: "lunch", meal_date: "2026-12-26", operation_kind: "add" });
+		const res = await _handleMealCalories(
+			new IncomingRequest("https://example.com/v1/ai/meal-calories", {
+				method: "POST", headers: { "content-type": "application/json" }, body: oversized,
+			}),
+			{ GEMINI_API_KEYS_SET1: "test-key", NUTRITION_BUDGET: createBudgetBinding() } as unknown as Env,
+			"oversized-user",
+		);
+		expect(res.status).toBe(413);
+		expect(await res.json()).toMatchObject({ errorCode: "ai_payload_too_large" });
+	});
+
+	it("releases workout MET quota when upstream fails with auth error", async () => {
+		vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { message: "API key not valid" } }), { status: 403 })));
+		const binding = createBudgetBinding();
+		const testEnv = {
+			GEMINI_API_KEYS_SET1: "bad-key",
+			GEMINI_MAX_UPSTREAM_ATTEMPTS_PER_DAY: "300",
+			NUTRITION_BUDGET: binding,
+		} as unknown as Env;
+		try {
+			const res = await _handleWorkoutMet(
+				new IncomingRequest("https://example.com/v1/ai/workout-met", {
+					method: "POST", headers: { "content-type": "application/json" },
+					body: JSON.stringify({ exercise_name: "Rowing" }),
+				}),
+				testEnv,
+				"release-user-1",
+			);
+			expect(res.status).toBe(502);
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });
 describe("Gemini API Key Selection and Quota Exhaustion", () => {
@@ -180,7 +366,7 @@ describe("Gemini API Key Selection and Quota Exhaustion", () => {
 			expect(model).toBeDefined();
 			requestedModels.push(model!);
 			const requestBody = JSON.parse(String(init?.body ?? "{}"));
-			expect(requestBody.generationConfig).not.toHaveProperty("temperature");
+			expect(requestBody.generationConfig.temperature).toBe(0);
 
 			if (model !== "gemini-3.6-flash") {
 				return new Response(JSON.stringify({ error: { message: "model not found" } }), { status: 404 });
@@ -253,6 +439,32 @@ describe("Gemini API Key Selection and Quota Exhaustion", () => {
 
 		expect(second.ok).toBe(true);
 		expect(requestedModels.filter((model) => model === primaryModel)).toHaveLength(primaryCallsBeforeSecondRequest);
+	});
+
+	it("does not persist transient RPM 429 bursts for the entire provider day", async () => {
+		const primaryModel = "gemini-3.5-flash-lite";
+		const requestedModels: string[] = [];
+		vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+			const model = new URL(String(input)).pathname.match(/models\/([^/]+):generateContent/)?.[1] ?? "";
+			requestedModels.push(model);
+			if (requestedModels.length === 1) {
+				return new Response(JSON.stringify({ error: { message: "Rate limit exceeded: too many requests per minute" } }), { status: 429 });
+			}
+			return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }), { status: 200 });
+		}));
+		const retryEnv = {
+			...env,
+			GEMINI_API_KEYS_SET1: `rpm-burst-${crypto.randomUUID()}`,
+			GEMINI_MAX_UPSTREAM_ATTEMPTS_PER_DAY: "300",
+		};
+
+		const first = await _callGemini("test prompt", retryEnv);
+		expect(first.ok).toBe(true);
+		const primaryCallsBeforeSecondRequest = requestedModels.filter((model) => model === primaryModel).length;
+		const second = await _callGemini("test prompt", retryEnv);
+
+		expect(second.ok).toBe(true);
+		expect(requestedModels.filter((model) => model === primaryModel).length).toBeGreaterThan(primaryCallsBeforeSecondRequest);
 	});
 
 	it("retrieves keys correctly from sets 1 to 5", () => {

@@ -6,7 +6,6 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
-import android.util.Log
 import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
@@ -18,6 +17,7 @@ import com.google.android.material.progressindicator.LinearProgressIndicator
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 internal object HomeSyncStatusFormatter {
     fun formatStatusText(isConnected: Boolean, lastSyncTime: String, latestLog: SyncEntry?): String {
@@ -42,9 +42,11 @@ internal class HomeDashboardUpdater(
     companion object {
         const val DEFAULT_WATER_GOAL_LITERS = 2.5
         const val DEFAULT_SLEEP_GOAL_HOURS = 8.0
+        private val refreshGeneration = AtomicInteger(0)
     }
 
     fun update() {
+        val refreshToken = refreshGeneration.incrementAndGet()
         val allReminders = reminderManager.getAllReminders().filter { it.isEnabled }
 
         val calendar = Calendar.getInstance()
@@ -94,14 +96,19 @@ internal class HomeDashboardUpdater(
         // ASYNC INTAKE CALCULATION (Using Master Wellness Engine)
         WellnessEngine.calculateIntakeForDate(activity, todayStr) { intakeTotal ->
             activity.runOnUiThread {
-                val weightValForBurn = healthDataManager.getWeight(todayStr).let { if (it > 0) it else 70.0 }
+                if (activity.isFinishing || activity.isDestroyed || refreshToken != refreshGeneration.get()) {
+                    return@runOnUiThread
+                }
+                val weightValForBurn = healthDataManager.getWeight(todayStr).takeIf { it > 0.0 }
+                    ?: UserPreferencesStore.getUserWeight(activity).takeIf { it > 0.0 }
+                    ?: 70.0
                 val bmr = WellnessEngine.calculateBMRForDate(activity, todayStr).toInt()
                 val activeBurn = WellnessEngine.calculateActiveBurn(activity, stepsCount, weightValForBurn).toInt()
                 val tef = WellnessEngine.calculateTEF(intakeTotal).toInt()
                 val totalBurned = bmr + activeBurn + tef
                 val netBalance = intakeTotal - totalBurned
 
-                Log.d("BurnEngine", "Intake: $intakeTotal | BMR: $bmr | Active: $activeBurn | TEF: $tef | Total Burned: $totalBurned | Net: $netBalance")
+                AppLogger.d("BurnEngine", "Intake: $intakeTotal | BMR: $bmr | Active: $activeBurn | TEF: $tef | Total Burned: $totalBurned | Net: $netBalance")
 
                 activity.findViewById<TextView>(R.id.tvValSteps).text = if (healthDataManager.isConnected() && stepsCount > 0) healthDataManager.getSteps() else "0"
                 activity.findViewById<TextView>(R.id.tvValSleep).text = if (healthDataManager.isConnected() && sleepHours > 0) healthDataManager.getSleep() else "0h"

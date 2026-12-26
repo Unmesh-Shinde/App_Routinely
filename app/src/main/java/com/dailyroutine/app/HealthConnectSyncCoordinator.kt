@@ -69,7 +69,7 @@ internal class HealthConnectSyncCoordinator(
             .build()
         WorkManager.getInstance(activity.applicationContext).enqueueUniqueWork(
             "HealthHistoryFullSync_v3",
-            androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE,
+            androidx.work.ExistingWorkPolicy.KEEP,
             request
         )
         Toast.makeText(activity, "Health Connect sync started. It will continue in the background.", Toast.LENGTH_LONG).show()

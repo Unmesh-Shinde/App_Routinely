@@ -1,0 +1,214 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 5,
+    "identityHash": "3a178e1caf4c4626061a2d8029e4d766",
+    "entities": [
+      {
+        "tableName": "daily_health_metrics",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`date` TEXT NOT NULL, `steps` INTEGER, `stepsSynced` INTEGER NOT NULL, `stepsSyncStatus` TEXT NOT NULL DEFAULT 'UNKNOWN', `stepsSource` TEXT, `sleepHours` REAL, `sleepHoursSyncStatus` TEXT NOT NULL DEFAULT 'UNKNOWN', `sleepHoursSource` TEXT, `activeCalories` REAL, `activeCaloriesSyncStatus` TEXT NOT NULL DEFAULT 'UNKNOWN', `activeCaloriesSource` TEXT, `totalCalories` REAL, `totalCaloriesSyncStatus` TEXT NOT NULL DEFAULT 'UNKNOWN', `totalCaloriesSource` TEXT, `distanceKm` REAL, `distanceKmSyncStatus` TEXT NOT NULL DEFAULT 'UNKNOWN', `distanceKmSource` TEXT, `weightKg` REAL, `weightKgSyncStatus` TEXT NOT NULL DEFAULT 'UNKNOWN', `weightKgSource` TEXT, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`date`))",
+        "fields": [
+          {
+            "fieldPath": "date",
+            "columnName": "date",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "steps",
+            "columnName": "steps",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "stepsSynced",
+            "columnName": "stepsSynced",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "stepsSyncStatus",
+            "columnName": "stepsSyncStatus",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'UNKNOWN'"
+          },
+          {
+            "fieldPath": "stepsSource",
+            "columnName": "stepsSource",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sleepHours",
+            "columnName": "sleepHours",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "sleepHoursSyncStatus",
+            "columnName": "sleepHoursSyncStatus",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'UNKNOWN'"
+          },
+          {
+            "fieldPath": "sleepHoursSource",
+            "columnName": "sleepHoursSource",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "activeCalories",
+            "columnName": "activeCalories",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "activeCaloriesSyncStatus",
+            "columnName": "activeCaloriesSyncStatus",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'UNKNOWN'"
+          },
+          {
+            "fieldPath": "activeCaloriesSource",
+            "columnName": "activeCaloriesSource",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "totalCalories",
+            "columnName": "totalCalories",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "totalCaloriesSyncStatus",
+            "columnName": "totalCaloriesSyncStatus",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'UNKNOWN'"
+          },
+          {
+            "fieldPath": "totalCaloriesSource",
+            "columnName": "totalCaloriesSource",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "distanceKm",
+            "columnName": "distanceKm",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "distanceKmSyncStatus",
+            "columnName": "distanceKmSyncStatus",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'UNKNOWN'"
+          },
+          {
+            "fieldPath": "distanceKmSource",
+            "columnName": "distanceKmSource",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "weightKg",
+            "columnName": "weightKg",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "weightKgSyncStatus",
+            "columnName": "weightKgSyncStatus",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'UNKNOWN'"
+          },
+          {
+            "fieldPath": "weightKgSource",
+            "columnName": "weightKgSource",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "date"
+          ]
+        }
+      },
+      {
+        "tableName": "plan_records",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`recordKey` TEXT NOT NULL, `recordType` TEXT NOT NULL, `recordDate` TEXT, `sortOrder` INTEGER NOT NULL, `payloadJson` TEXT NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`recordKey`))",
+        "fields": [
+          {
+            "fieldPath": "recordKey",
+            "columnName": "recordKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recordType",
+            "columnName": "recordType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recordDate",
+            "columnName": "recordDate",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sortOrder",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "payloadJson",
+            "columnName": "payloadJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "recordKey"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_plan_records_recordType_recordDate",
+            "unique": false,
+            "columnNames": [
+              "recordType",
+              "recordDate"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_plan_records_recordType_recordDate` ON `${TABLE_NAME}` (`recordType`, `recordDate`)"
+          },
+          {
+            "name": "index_plan_records_recordType_sortOrder",
+            "unique": false,
+            "columnNames": [
+              "recordType",
+              "sortOrder"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_plan_records_recordType_sortOrder` ON `${TABLE_NAME}` (`recordType`, `sortOrder`)"
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '3a178e1caf4c4626061a2d8029e4d766')"
+    ]
+  }
+}

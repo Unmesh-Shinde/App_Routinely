@@ -86,6 +86,7 @@ class CaloriesActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateIdealCaloriesMessage()
+        refreshAllViews()
     }
 
     private fun showGoalDialog() {
@@ -163,21 +164,15 @@ class CaloriesActivity : AppCompatActivity() {
     }
 
     private fun formatCaloriesText(value: Int): String {
-        return if (value >= 1000) "%.1fk".format(value / 1000.0) else value.toString()
+        return if (value >= 1000) "%.1fk".format(Locale.US, value / 1000.0) else value.toString()
     }
 
     private fun refreshTodayView() {
         val todayStr = dateFormatter.format(Date())
         val meals = WaterIntakeSummary.mealsWithSummaryLast(planManager.getMealsForDate(todayStr))
         updateIdealCaloriesMessage()
-        
-        val tvAnalyzing = findViewById<TextView>(R.id.tvAnalyzing)
-        if (meals.isNotEmpty()) {
-            tvAnalyzing.visibility = View.VISIBLE
-            tvAnalyzing.postDelayed({ tvAnalyzing.visibility = View.GONE }, 1500)
-        } else {
-            tvAnalyzing.visibility = View.GONE
-        }
+
+        findViewById<TextView>(R.id.tvAnalyzing).visibility = View.GONE
 
         findViewById<View>(R.id.llTodayEmpty).visibility = if (meals.isEmpty()) View.VISIBLE else View.GONE
         findViewById<View>(R.id.rvTodayCalories).visibility = if (meals.isEmpty()) View.GONE else View.VISIBLE
@@ -187,9 +182,12 @@ class CaloriesActivity : AppCompatActivity() {
         // Use async Master Wellness Engine for Energy Balance
         WellnessEngine.calculateIntakeForDate(this, todayStr) { intakeTotal ->
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 val stepsStr = healthDataManager.getSteps().replace(",", "")
                 val steps = stepsStr.toIntOrNull() ?: 0
-                val weight = healthDataManager.getWeight(todayStr).let { if (it > 0) it else 70.0 }
+                val weight = healthDataManager.getWeight(todayStr).takeIf { it > 0 }
+                    ?: UserPreferencesStore.getUserWeight(this@CaloriesActivity).takeIf { it > 0 }
+                    ?: 70.0
                 
                 val bmr = WellnessEngine.calculateBMR(this@CaloriesActivity).toInt()
                 val activeBurn = WellnessEngine.calculateActiveBurn(this@CaloriesActivity, steps, weight).toInt()
@@ -236,7 +234,8 @@ class CaloriesActivity : AppCompatActivity() {
                     }
                 }
 
-                findViewById<TextView>(R.id.tvDailyWarning).visibility = if (netBalance > dailyGoal) View.VISIBLE else View.GONE
+                findViewById<TextView>(R.id.tvDailyWarning).visibility =
+                    if (dailyGoal > 0 && intakeTotal > dailyGoal + 250) View.VISIBLE else View.GONE
             }
         }
     }
@@ -289,139 +288,203 @@ class CaloriesActivity : AppCompatActivity() {
 
     private fun refreshWeeklyView() {
         lifecycleScope.launch {
-            val now = Calendar.getInstance()
-            val startRange = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -(HealthDataManager.SYNC_HISTORY_DAYS - 1)) }
-            
-            // 🚀 BATCH FETCH
-            val metricsMap = healthDataManager.getMetricsMap(dateFormatter.format(startRange.time), dateFormatter.format(now.time))
-            val allMealsMap = planManager.getAllDietMealsByDate()
-
-            val weekGroups = HistoryDateOrder.monthBoundedWeeklyGroups(HealthDataManager.SYNC_HISTORY_DAYS)
-
-            val currentWeekStart = (now.clone() as Calendar).apply {
-                firstDayOfWeek = Calendar.MONDAY
-                set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-
-            val dayLabelFormatter = SimpleDateFormat("EEE", Locale.US)
-            val dateBarFormatter = SimpleDateFormat("dd MMM", Locale.US)
             val intakeColor = ContextCompat.getColor(this@CaloriesActivity, R.color.graphCaloriesIntake)
             val burnedColor = ContextCompat.getColor(this@CaloriesActivity, R.color.graphCaloriesBurned)
             val maintenanceColor = ContextCompat.getColor(this@CaloriesActivity, R.color.graphCaloriesMaintenance)
 
-            val graphItems = mutableListOf<WeeklyGraphItem>()
-            var currentWeekTotalAccumulator = 0.0
+            val (graphItems, currentWeekTotalAccumulator) = withContext(Dispatchers.IO) {
+                val now = Calendar.getInstance()
+                val startRange = HistoryDateOrder.oldestSyncedDate(HealthDataManager.SYNC_HISTORY_DAYS, now)
+                val metricsMap = healthDataManager.getMetricsMap(dateFormatter.format(startRange.time), dateFormatter.format(now.time))
+                val allMealsMap = planManager.getAllDietMealsByDate()
+                val weekGroups = HistoryDateOrder.monthBoundedWeeklyGroups(HealthDataManager.SYNC_HISTORY_DAYS)
 
-            weekGroups.forEachIndexed { weekIndex, weekDates ->
-                weekDates.forEach { calendar ->
-                    val dateKey = dateFormatter.format(calendar.time)
-                    val metrics = metricsMap[dateKey]
-                    val intake = allMealsMap[dateKey]?.sumOf { (it.displayCalories ?: 0).coerceAtLeast(0) } ?: 0
-                    val activeBurn = getBurnedCaloriesForDateRoom(dateKey, metrics)
-                    val bmr = WellnessEngine.calculateBMRForDateRoom(this@CaloriesActivity, dateKey, metrics).toInt()
-                    val tef = WellnessEngine.calculateTEF(intake).toInt()
-                    val totalBurned = bmr + activeBurn + tef
+                val currentWeekStart = (now.clone() as Calendar).apply {
+                    firstDayOfWeek = Calendar.MONDAY
+                    set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
 
-                    if (!calendar.before(currentWeekStart) && !calendar.after(now)) {
-                        currentWeekTotalAccumulator += intake
+                val dayLabelFormatter = SimpleDateFormat("EEE", Locale.US)
+                val dateBarFormatter = SimpleDateFormat("dd MMM", Locale.US)
+
+                val items = mutableListOf<WeeklyGraphItem>()
+                var weekTotal = 0.0
+
+                weekGroups.forEachIndexed { weekIndex, weekDates ->
+                    weekDates.forEach { calendar ->
+                        val dateKey = dateFormatter.format(calendar.time)
+                        val metrics = metricsMap[dateKey]
+                        val intake = allMealsMap[dateKey]?.sumOf { (it.displayCalories ?: 0).coerceAtLeast(0) } ?: 0
+                        val activeBurn = getBurnedCaloriesForDateRoom(dateKey, metrics)
+                        val bmr = WellnessEngine.calculateBMRForDateRoom(this@CaloriesActivity, dateKey, metrics).toInt()
+                        val tef = WellnessEngine.calculateTEF(intake).toInt()
+                        val totalBurned = bmr + activeBurn + tef
+
+                        if (!calendar.before(currentWeekStart) && !calendar.after(now)) {
+                            weekTotal += intake
+                        }
+
+                        val hasSignal = intake > 0 || totalBurned > bmr
+                        val heightIntake = (intake.toDouble() * 200.0 / 4500.0).toInt().coerceIn(if (intake > 0) 2 else 0, 200).let { dpToPx(it) }
+                        val bmrH = (bmr.toDouble() * 200.0 / 4500.0).coerceAtLeast(if (bmr > 0) 1.0 else 0.0).let { dpToPx(it.toInt()) }
+                        val activeH = ((activeBurn + tef).toDouble() * 200.0 / 4500.0).coerceAtLeast(0.0).let { dpToPx(it.toInt()) }
+
+                        items.add(WeeklyGraphItem(
+                            dayLabel = dayLabelFormatter.format(calendar.time),
+                            dateLabel = dateBarFormatter.format(calendar.time),
+                            primaryValue = if (intake > 0) formatCaloriesText(intake) else "0",
+                            primaryHeightPx = heightIntake,
+                            primaryColor = intakeColor,
+                            primaryBackgroundRes = R.drawable.bg_calorie_bar,
+                            secondaryValue = if (totalBurned > 0) formatCaloriesText(totalBurned) else "0",
+                            secondaryHeightPx = bmrH + activeH,
+                            secondaryColor = burnedColor,
+                            secondaryBackgroundRes = R.drawable.bg_calorie_burned_bar,
+                            isSecondaryStacked = true,
+                            secondaryBottomHeightPx = bmrH,
+                            secondaryBottomColor = maintenanceColor,
+                            secondaryTopHeightPx = activeH,
+                            secondaryTopColor = burnedColor,
+                            hasSignal = hasSignal
+                        ))
                     }
 
-                    val hasSignal = intake > 0 || totalBurned > bmr
-                    
-                    val heightIntake = (intake.toDouble() * 200.0 / 4500.0).toInt().coerceIn(if (intake > 0) 2 else 0, 200).let { dpToPx(it) }
-                    val bmrH = (bmr.toDouble() * 200.0 / 4500.0).coerceAtLeast(if (bmr > 0) 1.0 else 0.0).let { dpToPx(it.toInt()) }
-                    val activeH = ((activeBurn + tef).toDouble() * 200.0 / 4500.0).coerceAtLeast(0.0).let { dpToPx(it.toInt()) }
-
-                    graphItems.add(WeeklyGraphItem(
-                        dayLabel = dayLabelFormatter.format(calendar.time),
-                        dateLabel = dateBarFormatter.format(calendar.time),
-                        primaryValue = if (intake > 0) formatCaloriesText(intake) else "0",
-                        primaryHeightPx = heightIntake,
-                        primaryColor = intakeColor,
-                        primaryBackgroundRes = R.drawable.bg_calorie_bar,
-                        secondaryValue = if (totalBurned > 0) formatCaloriesText(totalBurned) else "0",
-                        secondaryHeightPx = bmrH + activeH,
-                        secondaryColor = burnedColor,
-                        secondaryBackgroundRes = R.drawable.bg_calorie_burned_bar,
-                        isSecondaryStacked = true,
-                        secondaryBottomHeightPx = bmrH,
-                        secondaryBottomColor = maintenanceColor,
-                        secondaryTopHeightPx = activeH,
-                        secondaryTopColor = burnedColor,
-                        hasSignal = hasSignal
-                    ))
+                    if (weekIndex != weekGroups.lastIndex) {
+                        items.add(WeeklyGraphItem(
+                            dayLabel = "", dateLabel = "", primaryValue = "", primaryHeightPx = 0, primaryColor = 0, isDivider = true
+                        ))
+                    }
                 }
-
-                if (weekIndex != weekGroups.lastIndex) {
-                    graphItems.add(WeeklyGraphItem(
-                        dayLabel = "", dateLabel = "", primaryValue = "", primaryHeightPx = 0, primaryColor = 0, isDivider = true
-                    ))
-                }
+                items to weekTotal
             }
 
-            withContext(Dispatchers.Main) {
-                weeklyAdapter.submitList(graphItems)
-                findViewById<View>(R.id.tvWeeklyWarning).visibility = if (currentWeekTotalAccumulator > dailyGoal * 7) View.VISIBLE else View.GONE
-            }
+            weeklyAdapter.submitList(graphItems)
+            findViewById<View>(R.id.tvWeeklyWarning).visibility =
+                if (dailyGoal > 0 && currentWeekTotalAccumulator > dailyGoal * 7) View.VISIBLE else View.GONE
         }
     }
 
     private fun refreshMonthlyView() {
         lifecycleScope.launch {
-            val today = Calendar.getInstance()
-            val startRange = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -(HealthDataManager.SYNC_HISTORY_DAYS - 1)) }
-            
-            // 🚀 BATCH FETCH
-            val metricsMap = healthDataManager.getMetricsMap(dateFormatter.format(startRange.time), dateFormatter.format(today.time))
-            val allMealsMap = planManager.getAllDietMealsByDate()
-
-            // 🚀 BACKGROUND PRE-CALCULATION
-            val monthDataList = mutableListOf<MonthData>()
-            val oldestSyncedDay = Calendar.getInstance().apply {
-                add(Calendar.DAY_OF_YEAR, -(HealthDataManager.SYNC_HISTORY_DAYS - 1))
-            }
-            val calendar = oldestSyncedDay.clone() as Calendar
-            calendar.firstDayOfWeek = Calendar.MONDAY
-            calendar.set(Calendar.DAY_OF_MONTH, 1)
-
-            val monthFormatter = SimpleDateFormat("MMMM", Locale.US)
-            val yearFormatter = SimpleDateFormat("yyyy", Locale.US)
-            val rangeFormatter = SimpleDateFormat("dd MMM", Locale.US)
             val intakeColor = ContextCompat.getColor(this@CaloriesActivity, R.color.graphCaloriesIntake)
             val burnedColor = ContextCompat.getColor(this@CaloriesActivity, R.color.graphCaloriesBurned)
+            val maintenanceColor = ContextCompat.getColor(this@CaloriesActivity, R.color.graphCaloriesMaintenance)
 
-            while (!calendar.after(today)) {
-                val monthName = monthFormatter.format(calendar.time)
-                val yearName = yearFormatter.format(calendar.time)
-                val currentMonth = calendar.get(Calendar.MONTH)
-                val isCurrentMonth = calendar.get(Calendar.YEAR) == today.get(Calendar.YEAR) && currentMonth == today.get(Calendar.MONTH)
+            val monthDataList = withContext(Dispatchers.IO) {
+                val today = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }
+                val oldestSyncedDay = HistoryDateOrder.oldestSyncedDate(HealthDataManager.SYNC_HISTORY_DAYS, today)
+                val metricsMap = healthDataManager.getMetricsMap(dateFormatter.format(oldestSyncedDay.time), dateFormatter.format(today.time))
+                val allMealsMap = planManager.getAllDietMealsByDate()
 
-                val barItems = mutableListOf<BarItem>()
-                var weekIndex = 1
+                val result = mutableListOf<MonthData>()
+                val calendar = oldestSyncedDay.clone() as Calendar
+                calendar.firstDayOfWeek = Calendar.MONDAY
+                calendar.set(Calendar.DAY_OF_MONTH, 1)
 
-                if (isCurrentMonth) {
-                    HistoryDateOrder.monthWeeksForMonthlyView(calendar, today).forEach { week ->
+                val monthFormatter = SimpleDateFormat("MMMM", Locale.US)
+                val yearFormatter = SimpleDateFormat("yyyy", Locale.US)
+                val rangeFormatter = SimpleDateFormat("dd MMM", Locale.US)
+
+                while (!calendar.after(today)) {
+                    val monthName = monthFormatter.format(calendar.time)
+                    val yearName = yearFormatter.format(calendar.time)
+                    val currentMonth = calendar.get(Calendar.MONTH)
+                    val isCurrentMonth = calendar.get(Calendar.YEAR) == today.get(Calendar.YEAR) && currentMonth == today.get(Calendar.MONTH)
+
+                    val barItems = mutableListOf<BarItem>()
+                    var weekIndex = 1
+
+                    if (isCurrentMonth) {
+                        HistoryDateOrder.monthWeeksForMonthlyView(calendar, today).forEach { week ->
+                            var weekIntake = 0
+                            var weekBmr = 0
+                            var weekActive = 0
+                            var weekTef = 0
+
+                            if (week.isComplete) {
+                                week.dates.forEach { day ->
+                                    val dateKey = dateFormatter.format(day.time)
+                                    if (!day.before(oldestSyncedDay) && !day.after(today)) {
+                                        val metrics = metricsMap[dateKey]
+                                        val dailyIntake = allMealsMap[dateKey]?.sumOf { (it.displayCalories ?: 0).coerceAtLeast(0) } ?: 0
+                                        weekIntake += dailyIntake
+                                        weekBmr += WellnessEngine.calculateBMRForDateRoom(this@CaloriesActivity, dateKey, metrics).toInt()
+                                        weekActive += getBurnedCaloriesForDateRoom(dateKey, metrics)
+                                        weekTef += WellnessEngine.calculateTEF(dailyIntake).toInt()
+                                    }
+                                }
+                            }
+
+                            val weekTotalBurned = weekBmr + weekActive + weekTef
+                            val scaleM = 4500 * 7
+                            val heightIntake = (weekIntake * 250 / scaleM).coerceIn(if (weekIntake > 0) 2 else 0, 250)
+                            val hBmr = (weekBmr * 250 / scaleM).coerceAtLeast(0)
+                            val hActiveAndTef = ((weekActive + weekTef) * 250 / scaleM).coerceAtLeast(0)
+
+                            barItems.add(BarItem(BarData(
+                                label = "Week $weekIndex",
+                                date = rangeFormatter.format(week.start.time),
+                                valueDisplay = if (weekIntake > 0) formatCaloriesText(weekIntake) else "0",
+                                heightPx = dpToPx(heightIntake),
+                                color = intakeColor,
+                                backgroundRes = R.drawable.bg_calorie_bar,
+                                isDoubleBar = true,
+                                secondaryValueDisplay = if (weekTotalBurned > 0) formatCaloriesText(weekTotalBurned) else "0",
+                                secondaryHeightPx = dpToPx(hBmr + hActiveAndTef),
+                                secondaryColor = burnedColor,
+                                secondaryBackgroundRes = R.drawable.bg_calorie_burned_bar,
+                                isSecondaryStacked = true,
+                                secondaryBottomHeightPx = dpToPx(hBmr),
+                                secondaryBottomColor = maintenanceColor,
+                                secondaryTopHeightPx = dpToPx(hActiveAndTef),
+                                secondaryTopBackgroundRes = R.drawable.bg_calorie_burned_bar,
+                                isEmpty = weekIntake == 0 && weekActive == 0
+                            )))
+                            weekIndex++
+                        }
+
+                        calendar.add(Calendar.MONTH, 1)
+                        calendar.set(Calendar.DAY_OF_MONTH, 1)
+                        if (barItems.isNotEmpty()) {
+                            result.add(MonthData(monthName, yearName, barItems))
+                        }
+                        continue
+                    }
+
+                    while (calendar.get(Calendar.MONTH) == currentMonth) {
+                        val weekStart = calendar.time
+                        val weekDates = mutableListOf<String>()
+
+                        var isWeekOver = false
+                        while (!isWeekOver) {
+                            if (!calendar.before(oldestSyncedDay) && !calendar.after(today)) {
+                                weekDates.add(dateFormatter.format(calendar.time))
+                            }
+                            val currentDayOfWeek = calendar.get(Calendar.DAY_OF_WEEK)
+                            val isSunday = (currentDayOfWeek == Calendar.SUNDAY)
+                            calendar.add(Calendar.DAY_OF_YEAR, 1)
+                            val isNewMonth = (calendar.get(Calendar.MONTH) != currentMonth)
+                            val isAfterToday = calendar.after(today)
+                            if (isSunday || isNewMonth || isAfterToday) isWeekOver = true
+                        }
+
                         var weekIntake = 0
                         var weekBmr = 0
                         var weekActive = 0
                         var weekTef = 0
-
-                        if (week.isComplete) {
-                            week.dates.forEach { day ->
-                                val dateKey = dateFormatter.format(day.time)
-                                if (!day.before(oldestSyncedDay) && !day.after(today)) {
-                                    val metrics = metricsMap[dateKey]
-                                    val dailyIntake = allMealsMap[dateKey]?.sumOf { (it.displayCalories ?: 0).coerceAtLeast(0) } ?: 0
-                                    weekIntake += dailyIntake
-                                    weekBmr += WellnessEngine.calculateBMRForDateRoom(this@CaloriesActivity, dateKey, metrics).toInt()
-                                    weekActive += getBurnedCaloriesForDateRoom(dateKey, metrics)
-                                    weekTef += WellnessEngine.calculateTEF(dailyIntake).toInt()
-                                }
-                            }
+                        weekDates.forEach {
+                            val metrics = metricsMap[it]
+                            val dailyIntake = allMealsMap[it]?.sumOf { (it.displayCalories ?: 0).coerceAtLeast(0) } ?: 0
+                            weekIntake += dailyIntake
+                            weekBmr += WellnessEngine.calculateBMRForDateRoom(this@CaloriesActivity, it, metrics).toInt()
+                            weekActive += getBurnedCaloriesForDateRoom(it, metrics)
+                            weekTef += WellnessEngine.calculateTEF(dailyIntake).toInt()
                         }
 
                         val weekTotalBurned = weekBmr + weekActive + weekTef
@@ -432,7 +495,7 @@ class CaloriesActivity : AppCompatActivity() {
 
                         barItems.add(BarItem(BarData(
                             label = "Week $weekIndex",
-                            date = rangeFormatter.format(week.start.time),
+                            date = rangeFormatter.format(weekStart),
                             valueDisplay = if (weekIntake > 0) formatCaloriesText(weekIntake) else "0",
                             heightPx = dpToPx(heightIntake),
                             color = intakeColor,
@@ -444,88 +507,22 @@ class CaloriesActivity : AppCompatActivity() {
                             secondaryBackgroundRes = R.drawable.bg_calorie_burned_bar,
                             isSecondaryStacked = true,
                             secondaryBottomHeightPx = dpToPx(hBmr),
-                            secondaryBottomColor = ContextCompat.getColor(this@CaloriesActivity, R.color.graphCaloriesMaintenance),
+                            secondaryBottomColor = maintenanceColor,
                             secondaryTopHeightPx = dpToPx(hActiveAndTef),
                             secondaryTopBackgroundRes = R.drawable.bg_calorie_burned_bar,
                             isEmpty = weekIntake == 0 && weekActive == 0
                         )))
                         weekIndex++
                     }
-
-                    calendar.add(Calendar.MONTH, 1)
-                    calendar.set(Calendar.DAY_OF_MONTH, 1)
                     if (barItems.isNotEmpty()) {
-                        monthDataList.add(MonthData(monthName, yearName, barItems))
+                        result.add(MonthData(monthName, yearName, barItems))
                     }
-                    continue
                 }
-
-                while (calendar.get(Calendar.MONTH) == currentMonth) {
-                    val weekStart = calendar.time
-                    val weekDates = mutableListOf<String>()
-
-                    var isWeekOver = false
-                    while (!isWeekOver) {
-                        if (!calendar.before(oldestSyncedDay) && !calendar.after(today)) {
-                            weekDates.add(dateFormatter.format(calendar.time))
-                        }
-                        val currentDayOfWeek = calendar.get(Calendar.DAY_OF_WEEK)
-                        val isSunday = (currentDayOfWeek == Calendar.SUNDAY)
-                        calendar.add(Calendar.DAY_OF_YEAR, 1)
-                        val isNewMonth = (calendar.get(Calendar.MONTH) != currentMonth)
-                        val isAfterToday = calendar.after(today)
-                        if (isSunday || isNewMonth || isAfterToday) isWeekOver = true
-                    }
-
-                    var weekIntake = 0
-                    var weekBmr = 0
-                    var weekActive = 0
-                    var weekTef = 0
-                    weekDates.forEach {
-                        val metrics = metricsMap[it]
-                        val dailyIntake = allMealsMap[it]?.sumOf { (it.displayCalories ?: 0).coerceAtLeast(0) } ?: 0
-                        weekIntake += dailyIntake
-                        weekBmr += WellnessEngine.calculateBMRForDateRoom(this@CaloriesActivity, it, metrics).toInt()
-                        weekActive += getBurnedCaloriesForDateRoom(it, metrics)
-                        weekTef += WellnessEngine.calculateTEF(dailyIntake).toInt()
-                    }
-
-                    val weekTotalBurned = weekBmr + weekActive + weekTef
-                    val scaleM = 4500 * 7
-                    val heightIntake = (weekIntake * 250 / scaleM).coerceIn(if (weekIntake > 0) 2 else 0, 250)
-                    val hBmr = (weekBmr * 250 / scaleM).coerceAtLeast(0)
-                    val hActiveAndTef = ((weekActive + weekTef) * 250 / scaleM).coerceAtLeast(0)
-
-                    barItems.add(BarItem(BarData(
-                        label = "Week $weekIndex",
-                        date = rangeFormatter.format(weekStart),
-                        valueDisplay = if (weekIntake > 0) formatCaloriesText(weekIntake) else "0",
-                        heightPx = dpToPx(heightIntake),
-                        color = intakeColor,
-                        backgroundRes = R.drawable.bg_calorie_bar,
-                        isDoubleBar = true,
-                        secondaryValueDisplay = if (weekTotalBurned > 0) formatCaloriesText(weekTotalBurned) else "0",
-                        secondaryHeightPx = dpToPx(hBmr + hActiveAndTef),
-                        secondaryColor = burnedColor,
-                        secondaryBackgroundRes = R.drawable.bg_calorie_burned_bar,
-                        isSecondaryStacked = true,
-                        secondaryBottomHeightPx = dpToPx(hBmr),
-                        secondaryBottomColor = ContextCompat.getColor(this@CaloriesActivity, R.color.graphCaloriesMaintenance),
-                        secondaryTopHeightPx = dpToPx(hActiveAndTef),
-                        secondaryTopBackgroundRes = R.drawable.bg_calorie_burned_bar,
-                        isEmpty = weekIntake == 0 && weekActive == 0
-                    )))
-                    weekIndex++
-                }
-                if (barItems.isNotEmpty()) {
-                    monthDataList.add(MonthData(monthName, yearName, barItems))
-                }
+                result
             }
 
-            withContext(Dispatchers.Main) {
-                val rv = findViewById<RecyclerView>(R.id.rvMonthlyCalories)
-                rv.adapter = MonthGraphAdapter(monthDataList.asReversed())
-            }
+            val rv = findViewById<RecyclerView>(R.id.rvMonthlyCalories)
+            rv.adapter = MonthGraphAdapter(monthDataList.asReversed())
         }
     }
 

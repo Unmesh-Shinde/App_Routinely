@@ -3,6 +3,8 @@
 import android.content.Context
 import android.util.Base64
 import androidx.appcompat.app.AppCompatDelegate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.SecretKeyFactory
@@ -35,6 +37,11 @@ object UserSettingsStore {
 	private const val KEY_PREVIOUS_PIN_ALGORITHM = "previous_pin_algorithm"
 	private const val KEY_NUTRITION_POLICY_ACKNOWLEDGED = "nutrition_policy_acknowledged"
 	private const val KEY_NUTRITION_POLICY_ACKNOWLEDGED_DATE = "nutrition_policy_acknowledged_date"
+	private const val KEY_PIN_FAILED_ATTEMPTS = "pin_failed_attempts"
+	private const val KEY_PIN_LOCKOUT_UNTIL_MS = "pin_lockout_until_ms"
+	private const val PIN_MAX_FREE_ATTEMPTS = 5
+	private const val PIN_BASE_LOCKOUT_MS = 30_000L
+	private const val PIN_MAX_LOCKOUT_MS = 5L * 60_000L
 	private const val PIN_ALGORITHM_PBKDF2 = "pbkdf2_sha256_v1"
 	private const val PBKDF2_ITERATIONS = 180_000
 	private const val PBKDF2_KEY_LENGTH_BITS = 256
@@ -120,6 +127,61 @@ object UserSettingsStore {
 	}
 
 	fun getManualPinHint(context: Context): String = prefs(context).getString(KEY_PIN_HINT, "")?.trim().orEmpty()
+
+	suspend fun verifyManualPinAsync(context: Context, pin: String): Boolean =
+		withContext(Dispatchers.Default) { verifyManualPin(context, pin) }
+
+	/** Single-pass async PIN update returning a validation error key or null on success. */
+	suspend fun trySetManualPinAsync(context: Context, newPin: String, hint: String = ""): String? =
+		withContext(Dispatchers.Default) {
+			if (!newPin.matches(Regex("\\d{6}"))) return@withContext "format"
+			val settings = prefs(context)
+			val currentSalt = settings.getString(KEY_PIN_SALT, null)
+			val currentHash = settings.getString(KEY_PIN_HASH, null)
+			val currentAlgorithm = settings.getString(KEY_PIN_ALGORITHM, null)
+			if (matchesSavedPin(newPin, currentSalt, currentHash, currentAlgorithm)) return@withContext "same"
+			if (matchesSavedPin(
+					newPin,
+					settings.getString(KEY_PREVIOUS_PIN_SALT, null),
+					settings.getString(KEY_PREVIOUS_PIN_HASH, null),
+					settings.getString(KEY_PREVIOUS_PIN_ALGORITHM, null)
+				)
+			) return@withContext "reused"
+			val editor = settings.edit()
+			if (!currentSalt.isNullOrBlank() && !currentHash.isNullOrBlank()) {
+				editor.putString(KEY_PREVIOUS_PIN_SALT, currentSalt)
+					.putString(KEY_PREVIOUS_PIN_HASH, currentHash)
+					.putString(KEY_PREVIOUS_PIN_ALGORITHM, currentAlgorithm)
+			}
+			storeManualPin(context, newPin, hint, editor)
+			null
+		}
+
+	fun getPinLockoutRemainingMs(context: Context, nowMs: Long = System.currentTimeMillis()): Long {
+		val untilMs = prefs(context).getLong(KEY_PIN_LOCKOUT_UNTIL_MS, 0L)
+		return (untilMs - nowMs).coerceAtLeast(0L)
+	}
+
+	fun recordPinAttemptResult(context: Context, succeeded: Boolean, nowMs: Long = System.currentTimeMillis()): Long {
+		val settings = prefs(context)
+		if (succeeded) {
+			settings.edit()
+				.putInt(KEY_PIN_FAILED_ATTEMPTS, 0)
+				.putLong(KEY_PIN_LOCKOUT_UNTIL_MS, 0L)
+				.apply()
+			return 0L
+		}
+		val failures = settings.getInt(KEY_PIN_FAILED_ATTEMPTS, 0) + 1
+		val lockoutMs = if (failures >= PIN_MAX_FREE_ATTEMPTS) {
+			val exponent = (failures - PIN_MAX_FREE_ATTEMPTS).coerceAtMost(4)
+			(PIN_BASE_LOCKOUT_MS shl exponent).coerceAtMost(PIN_MAX_LOCKOUT_MS)
+		} else 0L
+		settings.edit()
+			.putInt(KEY_PIN_FAILED_ATTEMPTS, failures)
+			.putLong(KEY_PIN_LOCKOUT_UNTIL_MS, if (lockoutMs > 0L) nowMs + lockoutMs else 0L)
+			.apply()
+		return lockoutMs
+	}
 
 	fun verifyManualPin(context: Context, pin: String): Boolean {
 		if (!pin.matches(Regex("\\d{6}"))) return false

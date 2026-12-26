@@ -5,7 +5,6 @@ import android.media.AudioAttributes
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.util.Log
 
 object HapticHelper {
     
@@ -31,7 +30,7 @@ object HapticHelper {
                 vibrator.vibrate(30)
             }
         } catch (e: Exception) {
-            Log.e("HapticHelper", "Failed to trigger vibration", e)
+            AppLogger.e("HapticHelper", "Failed to trigger vibration", e)
         }
     }
 }

@@ -1,10 +1,10 @@
 package com.dailyroutine.app
 
 import android.content.Context
-import android.util.Log
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -38,9 +38,14 @@ object GeminiClient {
     private const val MAX_BACKEND_ATTEMPTS = 2
     private val RETRY_DELAYS_MS = longArrayOf(300L)
 
+    private const val TASK_TIMEOUT_SECONDS = 10L
+    private const val MAX_MACRO_GRAMS = 2_000.0
+
     private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(35, TimeUnit.SECONDS)
         .build()
 
     suspend fun getCaloriesForMeal(query: String, context: Context? = null): Int =
@@ -79,30 +84,13 @@ object GeminiClient {
         val response = postToBackendWithDetails("/v1/ai/meal-calories", body)
         if (response.json != null) {
             val info = parseMealNutritionResponse(response.json)
-            Log.d(LOG_TAG, "Meal nutrition received (partial values allowed): $info")
+            AppLogger.d(LOG_TAG, "Meal nutrition received (partial values allowed): $info")
             return@withContext GeminiResult.Success(info)
         }
 
         val code = response.errorCode.ifBlank { "ai_provider_error" }
-        val userMessage = when (code) {
-            "ai_provider_quota" -> "AI service busy due to high traffic. Please wait a minute and try again."
-            "ai_provider_rate_limited" -> "The nutrition service is handling too many requests right now. Your meal will be retried when capacity is available."
-            "ai_provider_location" -> "The nutrition service is unavailable from the server's current location. Your meal is saved while service access is checked."
-            "ai_payload_too_large" -> "The meal details are too long for a nutrition estimate. Shorten the description and try again."
-            "ai_content_blocked" -> "The current meal title or description could not be used for an estimate. Edit it to be clearer or more neutral, then try again."
-            "ai_model_unavailable" -> "The configured nutrition models are unavailable. Your meal is saved while the service is checked."
-            "ai_provider_bad_request" -> "The nutrition request could not be processed. Your meal is saved while the request is checked."
-            "ai_empty_response" -> "AI returned incomplete nutrition details. Please try again."
-            "ai_provider_auth_error", "unauthorized" -> "AI service authorization error. Please check server status."
-            "ai_retry_budget_exhausted" -> "The automatic retry allowance for this meal category and date is used. This retry allowance does not transfer to another date."
-            "ai_provider_daily_budget_reached" -> "The shared daily nutrition service limit has been reached. The meal remains saved until the reset."
-            "ai_budget_unavailable" -> "The nutrition service could not check its retry allowance. The meal remains saved for another attempt."
-            "ai_provider_unavailable" -> "No Gemini estimate request was sent because the available provider routes are temporarily unavailable. The estimate can be retried later."
-            "network_error" -> "Unable to connect to AI server. Please check your internet connection."
-            "ai_invalid_response" -> "The nutrition service returned an unusable response. Your meal is saved for another attempt."
-            else -> "AI service temporary error. Please try again shortly."
-        }
-        Log.w(LOG_TAG, "AI backend error ($code): $userMessage")
+        val userMessage = mealNutritionErrorMessage(code)
+        AppLogger.w(LOG_TAG, "AI backend error ($code): $userMessage")
         GeminiResult.Error(
             code = code,
             message = userMessage,
@@ -112,6 +100,26 @@ object GeminiClient {
             retryable = response.retryable,
             retryAtMillis = response.retryAtMillis
         )
+    }
+
+    internal fun mealNutritionErrorMessage(code: String): String = when (code) {
+        "ai_provider_quota" -> "AI service busy due to high traffic. Please wait a minute and try again."
+        "ai_provider_rate_limited" -> "The nutrition service is handling too many requests right now. Your meal will be retried when capacity is available."
+        "ai_provider_location" -> "The nutrition service is unavailable from the server's current location. Your meal is saved while service access is checked."
+        "ai_payload_too_large" -> "The meal details are too long for a nutrition estimate. Shorten the description and try again."
+        "ai_content_blocked" -> "The current meal title or description could not be used for an estimate. Edit it to be clearer or more neutral, then try again."
+        "ai_model_unavailable" -> "The configured nutrition models are unavailable. Your meal is saved while the service is checked."
+        "ai_provider_bad_request" -> "The nutrition request could not be processed. Your meal is saved while the request is checked."
+        "ai_empty_response" -> "AI returned incomplete nutrition details. Please try again."
+        "ai_provider_auth_error", "unauthorized" -> "AI service authorization error. Please check server status."
+        "ai_provider_not_configured" -> "AI service is not configured. Check AI_BACKEND_URL or server setup."
+        "ai_retry_budget_exhausted" -> "The automatic retry allowance for this meal category and date is used. This retry allowance does not transfer to another date."
+        "ai_provider_daily_budget_reached" -> "The shared daily nutrition service limit has been reached. The meal remains saved until the reset."
+        "ai_budget_unavailable" -> "The nutrition service could not check its retry allowance. The meal remains saved for another attempt."
+        "ai_provider_unavailable" -> "No Gemini estimate request was sent because the available provider routes are temporarily unavailable. The estimate can be retried later."
+        "network_error" -> "Unable to connect to AI server. Please check your internet connection."
+        "ai_invalid_response" -> "The nutrition service returned an unusable response. Your meal is saved for another attempt."
+        else -> "AI service temporary error. Please try again shortly."
     }
 
     internal fun createMealNutritionRequestBody(
@@ -146,10 +154,10 @@ object GeminiClient {
             ?.roundToInt()
         return MealNutritionInfo(
             calories = totalCalories,
-            carbsG = optNumericDoubleOrNull(responseJson, "carbs_g", "carbs", "carbohydrates", "carbsG"),
-            proteinG = optNumericDoubleOrNull(responseJson, "protein_g", "protein", "proteinG"),
-            fatG = optNumericDoubleOrNull(responseJson, "fat_g", "fat", "fatG"),
-            fiberG = optNumericDoubleOrNull(responseJson, "fiber_g", "fiber", "fiberG"),
+            carbsG = optNumericDoubleOrNull(responseJson, "carbs_g", "carbs", "carbohydrates", "carbsG")?.takeIf { it <= MAX_MACRO_GRAMS },
+            proteinG = optNumericDoubleOrNull(responseJson, "protein_g", "protein", "proteinG")?.takeIf { it <= MAX_MACRO_GRAMS },
+            fatG = optNumericDoubleOrNull(responseJson, "fat_g", "fat", "fatG")?.takeIf { it <= MAX_MACRO_GRAMS },
+            fiberG = optNumericDoubleOrNull(responseJson, "fiber_g", "fiber", "fiberG")?.takeIf { it <= MAX_MACRO_GRAMS },
             fatBreakdown = parseFlexibleJsonMap(responseJson, "fat_breakdown"),
             carbBreakdown = parseFlexibleJsonMap(responseJson, "carb_breakdown"),
             vitamins = parseFlexibleJsonMap(responseJson, "vitamins"),
@@ -161,6 +169,7 @@ object GeminiClient {
     }
 
     private fun optNumericDoubleOrNull(json: JSONObject, vararg keys: String): Double? {
+        val rangeRegex = Regex("""^\s*(\d+(?:\.\d+)?)\s*(?:-|–|—|\bto\b)\s*(\d+(?:\.\d+)?)(?:\s*[a-zA-Z%]+)?\s*$""", RegexOption.IGNORE_CASE)
         for (key in keys) {
             if (!json.has(key) || json.isNull(key)) continue
             val opt = json.opt(key)
@@ -168,8 +177,17 @@ object GeminiClient {
                 is Number -> opt.toDouble()
                 is String -> {
                     val text = opt.trim()
-                    text.toDoubleOrNull() ?: Regex("""[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?""")
-                        .find(text)?.value?.toDoubleOrNull()
+                    val rangeMatch = rangeRegex.find(text)
+                    if (rangeMatch != null) {
+                        val low = rangeMatch.groupValues[1].toDoubleOrNull()
+                        val high = rangeMatch.groupValues[2].toDoubleOrNull()
+                        if (low != null && high != null && low.isFinite() && high.isFinite()) {
+                            (low + high) / 2.0
+                        } else null
+                    } else {
+                        text.toDoubleOrNull() ?: Regex("""[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?""")
+                            .find(text)?.value?.toDoubleOrNull()
+                    }
                 }
                 else -> null
             }
@@ -229,11 +247,11 @@ object GeminiClient {
         }
         val result = postToBackendWithDetails("/v1/ai/workout-met", body).json?.optDouble("base_met", 0.0) ?: 0.0
         if (result in 1.0..15.0) {
-            Log.d(LOG_TAG, "Workout MET received: $result")
+            AppLogger.d(LOG_TAG, "Workout MET received: $result")
             return@withContext result
         }
 
-        Log.w(LOG_TAG, "AI backend unavailable for workout MET")
+        AppLogger.w(LOG_TAG, "AI backend unavailable for workout MET")
         0.0
     }
 
@@ -329,7 +347,7 @@ object GeminiClient {
     private suspend fun requestToBackendWithDetails(path: String, method: String, body: JSONObject?): BackendResponse {
         val backendUrl = BuildConfig.AI_BACKEND_URL.trim().trimEnd('/')
         if (backendUrl.isBlank()) {
-            Log.w(LOG_TAG, "AI_BACKEND_URL is blank. Configure it in local.properties.")
+            AppLogger.w(LOG_TAG, "AI_BACKEND_URL is blank. Configure it in local.properties.")
             return BackendResponse(null, 0, "ai_provider_not_configured", "project")
         }
 
@@ -341,28 +359,30 @@ object GeminiClient {
             try {
                 val auth = FirebaseAuth.getInstance()
                 val user = auth.currentUser ?: try {
-                    Tasks.await(auth.signInAnonymously()).user
+                    Tasks.await(auth.signInAnonymously(), TASK_TIMEOUT_SECONDS, TimeUnit.SECONDS).user
                 } catch (e: Exception) {
-                    Log.e(LOG_TAG, "Anonymous auth failed: ${e.message}", e)
+                    AppLogger.e(LOG_TAG, "Anonymous auth failed: ${e.message}", e)
                     null
                 }
                 val idToken = try {
-                    user?.let { Tasks.await(it.getIdToken(forceRefreshTokens)).token }
+                    user?.let { Tasks.await(it.getIdToken(forceRefreshTokens), TASK_TIMEOUT_SECONDS, TimeUnit.SECONDS).token }
                 } catch (e: Exception) {
-                    Log.e(LOG_TAG, "getIdToken failed: ${e.message}", e)
+                    AppLogger.e(LOG_TAG, "getIdToken failed: ${e.message}", e)
                     null
                 }
                 val appCheckToken = try {
                     Tasks.await(
                         FirebaseAppCheck.getInstance().getAppCheckToken(forceRefreshTokens),
+                        TASK_TIMEOUT_SECONDS,
+                        TimeUnit.SECONDS
                     ).token
                 } catch (e: Exception) {
-                    Log.e(LOG_TAG, "getAppCheckToken failed: ${e.message}", e)
+                    AppLogger.e(LOG_TAG, "getAppCheckToken failed: ${e.message}", e)
                     null
                 }
 
                 if (idToken.isNullOrBlank() || appCheckToken.isNullOrBlank()) {
-                    Log.w(LOG_TAG, "Firebase security tokens unavailable (idToken=${idToken != null}, appCheckToken=${appCheckToken != null})")
+                    AppLogger.w(LOG_TAG, "Firebase security tokens unavailable (idToken=${idToken != null}, appCheckToken=${appCheckToken != null})")
                     return BackendResponse(null, 401, "ai_provider_auth_error", "firebase")
                 }
 
@@ -382,7 +402,7 @@ object GeminiClient {
                         return BackendResponse(JSONObject(rawBody), response.code, "")
                     }
 
-                    Log.w(LOG_TAG, "Backend HTTP ${response.code}: ${rawBody.take(300)}")
+                    AppLogger.w(LOG_TAG, "Backend HTTP ${response.code}: ${rawBody.take(300)}")
                     val parsedError = parseBackendError(rawBody, response.code)
                     if (response.code == 401 && parsedError.scope == "firebase") {
                         forceRefreshTokens = true
@@ -400,8 +420,10 @@ object GeminiClient {
                         errorMessage = parsedError.message
                     )
                 }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                Log.e(LOG_TAG, "AI backend request failed (attempt $attemptNumber): ${error.message}", error)
+                AppLogger.e(LOG_TAG, "AI backend request failed (attempt $attemptNumber): ${error.message}", error)
                 if (error is IOException) {
                     lastErrorCode = "network_error"
                     return BackendResponse(null, lastStatusCode, "network_error", "network", retryable = true)

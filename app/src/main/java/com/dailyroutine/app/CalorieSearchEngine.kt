@@ -2,8 +2,10 @@ package com.dailyroutine.app
 
 import android.content.Context
 import com.google.gson.Gson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 sealed class NutritionResult {
@@ -35,7 +37,15 @@ object CalorieSearchEngine {
     
     // New namespace invalidates prior entries containing inferred values or zero-as-missing data.
     private const val PREFS_CACHE = "calorie_cache_pref_v7"
-    private val scope = CoroutineScope(Dispatchers.Main)
+    private val NON_USER_RELEASE_CODES = setOf(
+        "ai_provider_auth_error",
+        "unauthorized",
+        "ai_provider_not_configured",
+        "ai_provider_daily_budget_reached",
+        "ai_provider_unavailable",
+        "ai_budget_unavailable"
+    )
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val inFlightRequests = InFlightRequestRegistry<String, NutritionResult>()
 
     fun clearCache(context: Context) {
@@ -150,6 +160,8 @@ object CalorieSearchEngine {
                         retryAtMillis = geminiResult.retryAtMillis
                     )
                 }
+            } catch (exception: CancellationException) {
+                throw exception
             } catch (exception: Exception) {
                 NutritionResult.Error(
                     "nutrition_lookup_failed",
@@ -158,15 +170,7 @@ object CalorieSearchEngine {
                     retryable = true
                 )
             }
-            if (budget != null && result is NutritionResult.Error && result.code in setOf(
-                    "ai_provider_auth_error",
-                    "unauthorized",
-                    "ai_provider_not_configured",
-                    "ai_provider_daily_budget_reached",
-                    "ai_provider_unavailable",
-                    "ai_budget_unavailable"
-                )
-            ) {
+            if (budget != null && result is NutritionResult.Error && result.code in NON_USER_RELEASE_CODES) {
                 runCatching { budget.release() }
             }
             inFlightRequests.complete(requestKey, result)
@@ -213,19 +217,40 @@ object CalorieSearchEngine {
     ) {
         var attemptsMade = 0
         var lastAttemptFailure: NutritionResult.Error? = null
+        var budgetReserved = false
+        // Reserve at most once per logical retry group and defer release until final failure.
+        val groupBudget = budget?.copy(
+            reserve = {
+                if (budgetReserved) {
+                    true
+                } else {
+                    budget.reserve().also { allowed -> if (allowed) budgetReserved = true }
+                }
+            },
+            release = {}
+        )
+        fun releaseIfUnused(error: NutritionResult.Error) {
+            if (budget != null && budgetReserved && error.code in NON_USER_RELEASE_CODES) {
+                budgetReserved = false
+                runCatching { budget.release() }
+            }
+        }
         fun attemptFetch() {
             attemptsMade++
-            getMealNutritionResult(context, title, description, budget, forceFresh) { result ->
+            getMealNutritionResult(context, title, description, groupBudget, forceFresh) { result ->
                 when (result) {
                     is NutritionResult.Success -> onResult(result)
                     is NutritionResult.Error -> {
                         if (result.code == "ai_daily_limit_reached" && attemptsMade > 1) {
                             // Earlier network attempts already used today's allowance. Preserve
                             // the real failure so callers can save the meal in the retry queue.
-                            onResult(lastAttemptFailure ?: result)
+                            val finalError = lastAttemptFailure ?: result
+                            releaseIfUnused(finalError)
+                            onResult(finalError)
                             return@getMealNutritionResult
                         }
                         if (!result.retryable || attemptsMade >= maxImmediateRetries) {
+                            releaseIfUnused(result)
                             onResult(result)
                         } else {
                             lastAttemptFailure = result
@@ -311,15 +336,7 @@ object CalorieSearchEngine {
                 retryAtMillis = geminiResult.retryAtMillis
             )
         }
-        if (budget != null && result is NutritionResult.Error && result.code in setOf(
-                "ai_provider_auth_error",
-                "unauthorized",
-                "ai_provider_not_configured",
-                "ai_provider_daily_budget_reached",
-                "ai_provider_unavailable",
-                "ai_budget_unavailable"
-            )
-        ) {
+        if (budget != null && result is NutritionResult.Error && result.code in NON_USER_RELEASE_CODES) {
             runCatching { budget.release() }
         }
         return result

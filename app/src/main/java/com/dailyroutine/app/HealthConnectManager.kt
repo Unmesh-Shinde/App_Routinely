@@ -1,13 +1,13 @@
 package com.dailyroutine.app
 
 import android.content.Context
-import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.*
 import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
+import kotlinx.coroutines.CancellationException
 import java.time.Instant
 
 open class HealthConnectManager(private val context: Context) : IHealthConnectManager {
@@ -32,8 +32,14 @@ open class HealthConnectManager(private val context: Context) : IHealthConnectMa
     }
 
     override suspend fun getGrantedPermissionsOrNull(): Set<String>? {
-        return try { healthConnectClient.permissionController.getGrantedPermissions() }
-        catch (e: Exception) { Log.w("HealthConnectManager", "Permission query failed", e); null }
+        return try {
+            healthConnectClient.permissionController.getGrantedPermissions()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLogger.w("HealthConnectManager", "Permission query failed", e)
+            null
+        }
     }
 
     override suspend fun getMissingPermissions(): Set<String> {
@@ -54,7 +60,10 @@ open class HealthConnectManager(private val context: Context) : IHealthConnectMa
                 )
             )
             response[StepsRecord.COUNT_TOTAL] ?: 0L
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLogger.w("HealthConnectManager", "Steps read failed", e)
             null
         }
     }
@@ -77,8 +86,10 @@ open class HealthConnectManager(private val context: Context) : IHealthConnectMa
                 )
             )
             response[DistanceRecord.DISTANCE_TOTAL]?.inMeters ?: 0.0
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w("HealthConnectManager", "Distance read failed", e)
+            AppLogger.w("HealthConnectManager", "Distance read failed", e)
             null
         }
     }
@@ -96,8 +107,10 @@ open class HealthConnectManager(private val context: Context) : IHealthConnectMa
                 )
             )
             response[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories ?: 0.0
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w("HealthConnectManager", "Total calorie read failed", e)
+            AppLogger.w("HealthConnectManager", "Total calorie read failed", e)
             null
         }
     }
@@ -115,38 +128,32 @@ open class HealthConnectManager(private val context: Context) : IHealthConnectMa
                 )
             )
             response[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories ?: 0.0
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w("HealthConnectManager", "Active calorie read failed", e)
+            AppLogger.w("HealthConnectManager", "Active calorie read failed", e)
             null
         }
     }
 
     override suspend fun readMoveMinutes(startTime: Instant, endTime: Instant): Int {
         return try {
-            val response = healthConnectClient.readRecords(
-                ReadRecordsRequest(
-                    ExerciseSessionRecord::class,
-                    timeRangeFilter = TimeRangeFilter.between(startTime, endTime)
-                )
-            )
-            val totalMins = response.records.sumOf { 
+            val records = readAllRecords(ExerciseSessionRecord::class, startTime, endTime)
+            records.sumOf {
                 java.time.Duration.between(it.startTime, it.endTime).toMinutes()
-            }
-            totalMins.toInt()
-        } catch (_: Exception) {
+            }.toInt()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLogger.w("HealthConnectManager", "Move minutes read failed", e)
             0
         }
     }
 
     override suspend fun readWalkingDurationMinutesOrNull(startTime: Instant, endTime: Instant): Long? {
         return try {
-            val response = healthConnectClient.readRecords(
-                ReadRecordsRequest(
-                    ExerciseSessionRecord::class,
-                    timeRangeFilter = TimeRangeFilter.between(startTime, endTime)
-                )
-            )
-            val intervals = response.records
+            val records = readAllRecords(ExerciseSessionRecord::class, startTime, endTime)
+            val intervals = records
                 .asSequence()
                 .filter { it.exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_WALKING }
                 .mapNotNull { session ->
@@ -176,31 +183,21 @@ open class HealthConnectManager(private val context: Context) : IHealthConnectMa
                 totalMillis += java.time.Duration.between(mergedStart, mergedEnd).toMillis()
             }
             java.util.concurrent.TimeUnit.MILLISECONDS.toMinutes(totalMillis)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w("HealthConnectManager", "Walking duration read failed", e)
+            AppLogger.w("HealthConnectManager", "Walking duration read failed", e)
             null
         }
     }
 
     override suspend fun readWeightRecordsOrNull(startTime: Instant, endTime: Instant): List<WeightRecord>? {
         return try {
-            val records = mutableListOf<WeightRecord>()
-            var pageToken: String? = null
-            do {
-                val response = healthConnectClient.readRecords(
-                    ReadRecordsRequest(
-                        WeightRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(startTime, endTime),
-                        pageSize = 1000,
-                        pageToken = pageToken
-                    )
-                )
-                records += response.records
-                pageToken = response.pageToken
-            } while (pageToken != null)
-            records
+            readAllRecords(WeightRecord::class, startTime, endTime)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w("HealthConnectManager", "Weight history read failed", e)
+            AppLogger.w("HealthConnectManager", "Weight history read failed", e)
             null
         }
     }
@@ -211,17 +208,34 @@ open class HealthConnectManager(private val context: Context) : IHealthConnectMa
 
     override suspend fun readSleepSessionsOrNull(startTime: Instant, endTime: Instant): List<SleepSessionRecord>? {
         return try {
-            val response = healthConnectClient.readRecords(
-                ReadRecordsRequest(
-                    SleepSessionRecord::class,
-                    timeRangeFilter = TimeRangeFilter.between(startTime, endTime)
-                )
-            )
-            return response.records
+            readAllRecords(SleepSessionRecord::class, startTime, endTime)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w("HealthConnectManager", "Sleep session read failed", e)
+            AppLogger.w("HealthConnectManager", "Sleep session read failed", e)
             null
         }
     }
 
+    private suspend fun <T : Record> readAllRecords(
+        recordType: kotlin.reflect.KClass<T>,
+        startTime: Instant,
+        endTime: Instant
+    ): List<T> {
+        val records = mutableListOf<T>()
+        var pageToken: String? = null
+        do {
+            val response = healthConnectClient.readRecords(
+                ReadRecordsRequest(
+                    recordType,
+                    timeRangeFilter = TimeRangeFilter.between(startTime, endTime),
+                    pageSize = 1000,
+                    pageToken = pageToken
+                )
+            )
+            records += response.records
+            pageToken = response.pageToken
+        } while (pageToken != null)
+        return records
+    }
 }

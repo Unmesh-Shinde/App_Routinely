@@ -150,7 +150,7 @@ class WalkingDataActivity : AppCompatActivity() {
         val stepsStr = healthDataManager.getSteps().replace(",", "")
         val steps = stepsStr.toIntOrNull() ?: 0
         
-        findViewById<TextView>(R.id.tvCurrentSteps).text = "%,d".format(steps)
+        findViewById<TextView>(R.id.tvCurrentSteps).text = "%,d".format(Locale.US, steps)
         
         val syncedDistance = healthDataManager.getHistoricalDistance(todayStr)
         findViewById<TextView>(R.id.tvDistance).text = getString(R.string.distance_km_value, syncedDistance)
@@ -223,126 +223,123 @@ class WalkingDataActivity : AppCompatActivity() {
     }
 
     private fun formatStepText(steps: Int): String {
-        return if (steps >= 1000) "%.1fk".format(steps / 1000.0) else steps.toString()
+        return if (steps >= 1000) "%.1fk".format(Locale.US, steps / 1000.0) else steps.toString()
     }
 
     private fun refreshMonthlyView() {
         lifecycleScope.launch {
             val rv = findViewById<RecyclerView>(R.id.rvMonthlySteps)
-            val today = Calendar.getInstance()
-            val startRange = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -(HealthDataManager.SYNC_HISTORY_DAYS - 1)) }
-            val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            
-            // 🚀 BATCH FETCH
-            val metricsMap = healthDataManager.getMetricsMap(dateFormatter.format(startRange.time), dateFormatter.format(today.time))
-
-            // 🚀 BACKGROUND PRE-CALCULATION
-            val monthDataList = mutableListOf<MonthData>()
-            val oldestSyncedDay = Calendar.getInstance().apply {
-                add(Calendar.DAY_OF_YEAR, -(HealthDataManager.SYNC_HISTORY_DAYS - 1))
-            }
-            val calendar = oldestSyncedDay.clone() as Calendar
-            calendar.firstDayOfWeek = Calendar.MONDAY
-            calendar.set(Calendar.DAY_OF_MONTH, 1)
-
-            val monthFormatter = SimpleDateFormat("MMMM", Locale.US)
-            val yearFormatter = SimpleDateFormat("yyyy", Locale.US)
-            val rangeFormatter = SimpleDateFormat("dd MMM", Locale.US)
             val stepGraphColor = ContextCompat.getColor(this@WalkingDataActivity, R.color.graphSteps)
 
-            while (!calendar.after(today)) {
-                val monthName = monthFormatter.format(calendar.time)
-                val yearName = yearFormatter.format(calendar.time)
-                val currentMonth = calendar.get(Calendar.MONTH)
-                val isCurrentMonth = calendar.get(Calendar.YEAR) == today.get(Calendar.YEAR) && currentMonth == today.get(Calendar.MONTH)
+            val monthDataList = withContext(Dispatchers.IO) {
+                val today = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }
+                val oldestSyncedDay = HistoryDateOrder.oldestSyncedDate(HealthDataManager.SYNC_HISTORY_DAYS, today)
+                val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
-                val barItems = mutableListOf<BarItem>()
-                var weekIndex = 1
+                // Batch fetch
+                val metricsMap = healthDataManager.getMetricsMap(dateFormatter.format(oldestSyncedDay.time), dateFormatter.format(today.time))
 
-                if (isCurrentMonth) {
-                    HistoryDateOrder.monthWeeksForMonthlyView(calendar, today).forEach { week ->
+                val result = mutableListOf<MonthData>()
+                val calendar = oldestSyncedDay.clone() as Calendar
+                calendar.firstDayOfWeek = Calendar.MONDAY
+                calendar.set(Calendar.DAY_OF_MONTH, 1)
+
+                val monthFormatter = SimpleDateFormat("MMMM", Locale.US)
+                val yearFormatter = SimpleDateFormat("yyyy", Locale.US)
+                val rangeFormatter = SimpleDateFormat("dd MMM", Locale.US)
+
+                while (!calendar.after(today)) {
+                    val monthName = monthFormatter.format(calendar.time)
+                    val yearName = yearFormatter.format(calendar.time)
+                    val currentMonth = calendar.get(Calendar.MONTH)
+                    val isCurrentMonth = calendar.get(Calendar.YEAR) == today.get(Calendar.YEAR) && currentMonth == today.get(Calendar.MONTH)
+
+                    val barItems = mutableListOf<BarItem>()
+                    var weekIndex = 1
+
+                    if (isCurrentMonth) {
+                        HistoryDateOrder.monthWeeksForMonthlyView(calendar, today).forEach { week ->
+                            var weekSteps = 0L
+
+                            week.dates.forEach { day ->
+                                val dateKey = dateFormatter.format(day.time)
+                                if (!day.before(oldestSyncedDay) && !day.after(today)) {
+                                    val m = metricsMap[dateKey]
+                                    weekSteps += m?.steps ?: healthDataManager.getHistoricalSteps(dateKey)
+                                }
+                            }
+
+                            val heightSteps = (weekSteps.toDouble() * 200.0 / MONTHLY_STEPS_BAR_SCALE.toDouble()).toInt().coerceIn(if (weekSteps > 0) 2 else 0, 200)
+
+                            barItems.add(BarItem(BarData(
+                                label = "Week $weekIndex",
+                                date = rangeFormatter.format(week.start.time),
+                                valueDisplay = if (weekSteps > 0) formatStepText(weekSteps.toInt()) else "0",
+                                heightPx = dpToPx(heightSteps),
+                                color = stepGraphColor,
+                                backgroundRes = R.drawable.bg_step_bar_rounded,
+                                isDoubleBar = false,
+                                isEmpty = weekSteps < 200
+                            )))
+                            weekIndex++
+                        }
+
+                        calendar.add(Calendar.MONTH, 1)
+                        calendar.set(Calendar.DAY_OF_MONTH, 1)
+                        if (barItems.isNotEmpty()) {
+                            result.add(MonthData(monthName, yearName, barItems, stepsGoalLines(stepGoal * 7.0, MONTHLY_STEPS_BAR_SCALE.toDouble())))
+                        }
+                        continue
+                    }
+
+                    while (calendar.get(Calendar.MONTH) == currentMonth) {
                         var weekSteps = 0L
+                        val weekStart = calendar.time
 
-                        week.dates.forEach { day ->
-                            val dateKey = dateFormatter.format(day.time)
-                            if (!day.before(oldestSyncedDay) && !day.after(today)) {
+                        var isWeekOver = false
+                        while (!isWeekOver) {
+                            val dateKey = dateFormatter.format(calendar.time)
+                            if (!calendar.before(oldestSyncedDay) && !calendar.after(today)) {
                                 val m = metricsMap[dateKey]
                                 weekSteps += m?.steps ?: healthDataManager.getHistoricalSteps(dateKey)
                             }
+
+                            val isSunday = (calendar.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY)
+
+                            calendar.add(Calendar.DAY_OF_YEAR, 1)
+                            val isNewMonth = (calendar.get(Calendar.MONTH) != currentMonth)
+                            val isAfterToday = calendar.after(today)
+
+                            if (isSunday || isNewMonth || isAfterToday) {
+                                isWeekOver = true
+                            }
                         }
 
-                        // Standardized 200dp logic
+                        val displayValSteps = if (weekSteps > 0) formatStepText(weekSteps.toInt()) else "-"
                         val heightSteps = (weekSteps.toDouble() * 200.0 / MONTHLY_STEPS_BAR_SCALE.toDouble()).toInt().coerceIn(if (weekSteps > 0) 2 else 0, 200)
 
                         barItems.add(BarItem(BarData(
                             label = "Week $weekIndex",
-                            date = rangeFormatter.format(week.start.time),
-                            valueDisplay = if (weekSteps > 0) formatStepText(weekSteps.toInt()) else "0",
+                            date = rangeFormatter.format(weekStart),
+                            valueDisplay = displayValSteps,
                             heightPx = dpToPx(heightSteps),
                             color = stepGraphColor,
                             backgroundRes = R.drawable.bg_step_bar_rounded,
-                            isDoubleBar = false,
-                            isEmpty = weekSteps < 200
+                            isDoubleBar = false
                         )))
                         weekIndex++
                     }
 
-                    calendar.add(Calendar.MONTH, 1)
-                    calendar.set(Calendar.DAY_OF_MONTH, 1)
                     if (barItems.isNotEmpty()) {
-                        monthDataList.add(MonthData(monthName, yearName, barItems, stepsGoalLines(stepGoal * 7.0, MONTHLY_STEPS_BAR_SCALE.toDouble())))
+                        result.add(MonthData(monthName, yearName, barItems, stepsGoalLines(stepGoal * 7.0, MONTHLY_STEPS_BAR_SCALE.toDouble())))
                     }
-                    continue
                 }
-
-                while (calendar.get(Calendar.MONTH) == currentMonth) {
-                    var weekSteps = 0L
-                    val weekStart = calendar.time
-
-                    var isWeekOver = false
-                    while (!isWeekOver) {
-                        val dateKey = dateFormatter.format(calendar.time)
-                        if (!calendar.before(oldestSyncedDay) && !calendar.after(today)) {
-                            val m = metricsMap[dateKey]
-                            weekSteps += m?.steps ?: healthDataManager.getHistoricalSteps(dateKey)
-                        }
-
-                        val isSunday = (calendar.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY)
-
-                        calendar.add(Calendar.DAY_OF_YEAR, 1)
-                        val isNewMonth = (calendar.get(Calendar.MONTH) != currentMonth)
-                        val isAfterToday = calendar.after(today)
-
-                        if (isSunday || isNewMonth || isAfterToday) {
-                            isWeekOver = true
-                        }
-                    }
-
-                    val displayValSteps = if (weekSteps > 0) formatStepText(weekSteps.toInt()) else "-"
-
-                    // Standardized 200dp logic
-                    val heightSteps = (weekSteps.toDouble() * 200.0 / MONTHLY_STEPS_BAR_SCALE.toDouble()).toInt().coerceIn(if (weekSteps > 0) 2 else 0, 200)
-
-                    barItems.add(BarItem(BarData(
-                        label = "Week $weekIndex",
-                        date = rangeFormatter.format(weekStart),
-                        valueDisplay = displayValSteps,
-                        heightPx = dpToPx(heightSteps),
-                        color = stepGraphColor,
-                        backgroundRes = R.drawable.bg_step_bar_rounded,
-                        isDoubleBar = false
-                    )))
-                    weekIndex++
-                }
-
-                if (barItems.isNotEmpty()) {
-                    monthDataList.add(MonthData(monthName, yearName, barItems, stepsGoalLines(stepGoal * 7.0, MONTHLY_STEPS_BAR_SCALE.toDouble())))
-                }
+                result
             }
 
-            withContext(Dispatchers.Main) {
-                rv.adapter = MonthGraphAdapter(monthDataList.asReversed())
-            }
+            rv.adapter = MonthGraphAdapter(monthDataList.asReversed())
         }
     }
 

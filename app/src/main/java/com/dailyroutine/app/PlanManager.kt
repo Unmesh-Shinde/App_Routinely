@@ -9,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.util.*
+import java.util.concurrent.atomic.AtomicInteger
 
 data class TemplateApplyResult(
     val applied: Boolean,
@@ -65,6 +66,7 @@ class PlanManager(context: Context) {
         private const val TYPE_WORKOUT_TEMPLATE_RANGE = "workout_template_range"
 
         private val LOCK = Any()
+        private val idSequence = AtomicInteger((System.currentTimeMillis() and 0x3FFFFFFFL).toInt().coerceAtLeast(1))
 
         internal fun resetPlanCacheForTests() {
             synchronized(LOCK) { PlanCache.diet = null; PlanCache.workout = null }
@@ -764,6 +766,9 @@ class PlanManager(context: Context) {
     }
 
 
+    private fun toIsoDayOfWeek(calendarDayOfWeek: Int): Int =
+        if (calendarDayOfWeek == Calendar.SUNDAY) 7 else calendarDayOfWeek - 1
+
     // Updated sync logic for date-based exercises
     fun syncExerciseReminder(context: Context, ex: Exercise, date: String) {
         val mgr = ReminderManager(context)
@@ -775,7 +780,7 @@ class PlanManager(context: Context) {
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val calDate = sdf.parse(date) ?: Date()
         val calendar = Calendar.getInstance().apply { time = calDate }
-        val dayOfWeek = calendar.get(Calendar.DAY_OF_WEEK)
+        val dayOfWeek = toIsoDayOfWeek(calendar.get(Calendar.DAY_OF_WEEK))
 
         mgr.saveReminder(Reminder(
             id = ex.id,
@@ -798,7 +803,7 @@ class PlanManager(context: Context) {
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val calDate = sdf.parse(date) ?: Date()
         val calendar = Calendar.getInstance().apply { time = calDate }
-        val dayOfWeek = calendar.get(Calendar.DAY_OF_WEEK)
+        val dayOfWeek = toIsoDayOfWeek(calendar.get(Calendar.DAY_OF_WEEK))
 
         mgr.saveReminder(Reminder(
             id = meal.id,
@@ -905,6 +910,8 @@ class PlanManager(context: Context) {
     }
 
     private fun generateItemId(): Int {
-        return (System.currentTimeMillis() % Int.MAX_VALUE).toInt() + Random().nextInt(1000)
+        return idSequence.updateAndGet { current ->
+            if (current <= 0 || current >= Int.MAX_VALUE - 1) 1 else current + 1
+        }
     }
 }

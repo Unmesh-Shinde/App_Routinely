@@ -101,6 +101,18 @@ class UserSettingsStoreTest {
         assertEquals(ackDate, UserSettingsStore.getNutritionPolicyAcknowledgedDate(context))
     }
 
+    @Test
+    fun pinLockout_activatesAfterFiveFailuresAndResetsOnSuccess() {
+        val now = 1_000_000L
+        repeat(4) {
+            assertEquals(0L, UserSettingsStore.recordPinAttemptResult(context, succeeded = false, nowMs = now))
+        }
+        assertEquals(30_000L, UserSettingsStore.recordPinAttemptResult(context, succeeded = false, nowMs = now))
+        assertEquals(30_000L, UserSettingsStore.getPinLockoutRemainingMs(context, nowMs = now))
+        assertEquals(0L, UserSettingsStore.recordPinAttemptResult(context, succeeded = true, nowMs = now + 1000L))
+        assertEquals(0L, UserSettingsStore.getPinLockoutRemainingMs(context, nowMs = now + 1000L))
+    }
+
     private fun legacySha256(pin: String, salt: String): String {
         val bytes = MessageDigest.getInstance("SHA-256").digest("$salt:$pin".toByteArray(Charsets.UTF_8))
         return Base64.encodeToString(bytes, Base64.NO_WRAP)

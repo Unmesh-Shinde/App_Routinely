@@ -8,7 +8,11 @@ import android.content.SharedPreferences
 import android.os.Build
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
-import java.util.Calendar
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.ZonedDateTime
 
 class ReminderManager(context: Context) {
 
@@ -21,30 +25,29 @@ class ReminderManager(context: Context) {
 
     fun getAllReminders(): MutableList<Reminder> {
         synchronized(LOCK) {
-            return getAllRemindersLocked()
+            return getAllRemindersLocked().first
         }
     }
 
-    private fun getAllRemindersLocked(): MutableList<Reminder> {
-        val json = prefs.getString(KEY_LIST, null) ?: return mutableListOf()
+    /** Returns parsed reminders and whether storage could be read cleanly. */
+    private fun getAllRemindersLocked(): Pair<MutableList<Reminder>, Boolean> {
+        val json = prefs.getString(KEY_LIST, null) ?: return mutableListOf<Reminder>() to true
         return try {
             val type = object : TypeToken<MutableList<Reminder>>() {}.type
             val rawList: MutableList<Reminder>? = gson.fromJson(json, type)
 
-            // 1. Clean the list: Filter out any nulls or entries with missing critical data
             val cleanedList = rawList?.filterNotNull() ?: mutableListOf()
 
-            // 2. Sort safely
             cleanedList.sortedWith(
                 compareBy<Reminder> { !it.isEnabled }
                     .thenBy { if (it.isIntervalBased) 1 else 0 }
                     .thenBy { it.type.ordinal }
                     .thenBy { if (it.isIntervalBased) it.intervalMinutes else it.hour * 60 + it.minute }
-                    .thenBy { it.title.lowercase() }
-            ).toMutableList()
+                    .thenBy { it.title.orEmpty().lowercase() }
+            ).toMutableList() to true
         } catch (e: Exception) {
-            // If parsing fails completely, return an empty list
-            mutableListOf()
+            AppLogger.e("ReminderManager", "Failed to parse stored reminders; preserving raw data", e)
+            mutableListOf<Reminder>() to false
         }
     }
 
@@ -52,19 +55,27 @@ class ReminderManager(context: Context) {
 
     fun saveReminder(reminder: Reminder) {
         synchronized(LOCK) {
-            val list = getAllRemindersLocked()
+            val (list, readSucceeded) = getAllRemindersLocked()
+            if (!readSucceeded) {
+                AppLogger.w("ReminderManager", "Skipping saveReminder to avoid overwriting unreadable reminder JSON")
+                return
+            }
             val idx = list.indexOfFirst { it.id == reminder.id }
             if (idx >= 0) list[idx] = reminder else list.add(reminder)
             persistListLocked(list)
         }
         cancelReminder(reminder)
-        if (reminder.isEnabled) scheduleReminder(reminder)
+        if (reminder.isEnabled) scheduleReminder(reminder, forceResetInterval = true)
     }
 
     fun deleteReminder(reminder: Reminder) {
         cancelReminder(reminder)
         synchronized(LOCK) {
-            val list = getAllRemindersLocked()
+            val (list, readSucceeded) = getAllRemindersLocked()
+            if (!readSucceeded) {
+                AppLogger.w("ReminderManager", "Skipping deleteReminder to avoid overwriting unreadable reminder JSON")
+                return
+            }
             list.removeAll { it.id == reminder.id }
             persistListLocked(list)
         }
@@ -76,7 +87,9 @@ class ReminderManager(context: Context) {
 
     fun getNextTriggerTime(reminder: Reminder): Long? =
         if (reminder.isIntervalBased) {
-            System.currentTimeMillis() + reminder.intervalMinutes * 60_000L
+            val persisted = prefs.getLong(intervalTriggerKey(reminder.id), 0L)
+            if (persisted > System.currentTimeMillis()) persisted
+            else System.currentTimeMillis() + reminder.intervalMinutes.coerceAtLeast(1) * 60_000L
         } else {
             nextFixedTriggerMs(reminder)
         }
@@ -86,12 +99,12 @@ class ReminderManager(context: Context) {
     }
 
     fun scheduleAllEnabled() {
-        getAllReminders().filter { it.isEnabled }.forEach { scheduleReminder(it) }
+        getAllReminders().filter { it.isEnabled }.forEach { scheduleReminder(it, forceResetInterval = false) }
     }
 
-    fun scheduleReminder(reminder: Reminder) {
+    fun scheduleReminder(reminder: Reminder, forceResetInterval: Boolean = false) {
         if (!reminder.isEnabled) return
-        if (reminder.isIntervalBased) scheduleInterval(reminder)
+        if (reminder.isIntervalBased) scheduleInterval(reminder, forceResetInterval)
         else scheduleFixedTime(reminder)
     }
 
@@ -102,46 +115,47 @@ class ReminderManager(context: Context) {
             requestCode = SNOOZE_REQUEST_CODE + reminder.id,
             triggerKind = TRIGGER_KIND_SNOOZE
         )
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pi)
-            else
-                alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerMs, pi)
-        } catch (_: SecurityException) {
-            alarmManager.set(AlarmManager.RTC_WAKEUP, triggerMs, pi)
-        }
+        setAlarmBestEffort(triggerMs, pi)
     }
 
     private fun scheduleFixedTime(reminder: Reminder) {
-        if (reminder.repeatDays.isEmpty()) return
+        if (!reminder.isMonthly && reminder.repeatDays.isEmpty()) return
 
         val triggerMs = nextFixedTriggerMs(reminder) ?: return
         val pi = buildPendingIntent(reminder, FIXED_REQUEST_CODE + reminder.id, TRIGGER_KIND_ORIGINAL)
-
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pi)
-            else
-                alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerMs, pi)
-        } catch (_: SecurityException) {
-            alarmManager.set(AlarmManager.RTC_WAKEUP, triggerMs, pi)
-        }
+        setAlarmBestEffort(triggerMs, pi)
     }
 
-    private fun scheduleInterval(reminder: Reminder) {
-        val triggerMs = System.currentTimeMillis() + reminder.intervalMinutes * 60_000L
+    private fun scheduleInterval(reminder: Reminder, forceResetInterval: Boolean) {
+        val nowMs = System.currentTimeMillis()
+        val key = intervalTriggerKey(reminder.id)
+        val existingTriggerMs = prefs.getLong(key, 0L)
+        val triggerMs = if (!forceResetInterval && existingTriggerMs > nowMs) {
+            existingTriggerMs
+        } else {
+            val nextMs = nowMs + reminder.intervalMinutes.coerceAtLeast(1) * 60_000L
+            prefs.edit().putLong(key, nextMs).apply()
+            nextMs
+        }
         val pi = buildPendingIntent(reminder, INTERVAL_REQUEST_CODE + reminder.id, TRIGGER_KIND_ORIGINAL)
+        setAlarmBestEffort(triggerMs, pi)
+    }
+
+    private fun setAlarmBestEffort(triggerMs: Long, pi: PendingIntent) {
+        val canUseExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
+            if (canUseExact) {
                 alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pi)
-            else
-                alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerMs, pi)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pi)
+            }
         } catch (_: SecurityException) {
-            alarmManager.set(AlarmManager.RTC_WAKEUP, triggerMs, pi)
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pi)
         }
     }
 
     fun cancelReminder(reminder: Reminder) {
+        prefs.edit().remove(intervalTriggerKey(reminder.id)).apply()
         listOf(
             buildPendingIntent(reminder, FIXED_REQUEST_CODE + reminder.id, TRIGGER_KIND_ORIGINAL),
             buildPendingIntent(reminder, INTERVAL_REQUEST_CODE + reminder.id, TRIGGER_KIND_ORIGINAL),
@@ -149,38 +163,39 @@ class ReminderManager(context: Context) {
         ).forEach { alarmManager.cancel(it) }
     }
 
-    private fun nextFixedTriggerMs(reminder: Reminder): Long? {
-        val now = Calendar.getInstance()
-        
+    internal fun nextFixedTriggerMs(
+        reminder: Reminder,
+        nowMillis: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Long? {
+        val now = ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(nowMillis), zoneId)
+
         if (reminder.isMonthly) {
-            val cal = Calendar.getInstance().apply {
-                set(Calendar.DAY_OF_MONTH, reminder.dayOfMonth)
-                set(Calendar.HOUR_OF_DAY, reminder.hour)
-                set(Calendar.MINUTE, reminder.minute)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
+            val targetTime = LocalTime.of(reminder.hour.coerceIn(0, 23), reminder.minute.coerceIn(0, 59))
+            val desiredDay = reminder.dayOfMonth.coerceIn(1, 31)
+            for (monthOffset in 0..1) {
+                val yearMonth = YearMonth.from(now.toLocalDate()).plusMonths(monthOffset.toLong())
+                val clampedDay = desiredDay.coerceAtMost(yearMonth.lengthOfMonth())
+                val candidate = LocalDate.of(yearMonth.year, yearMonth.month, clampedDay).atTime(targetTime).atZone(zoneId)
+                if (candidate.toInstant().toEpochMilli() > nowMillis) {
+                    return candidate.toInstant().toEpochMilli()
+                }
             }
-            if (cal.before(now)) {
-                cal.add(Calendar.MONTH, 1)
-            }
-            return cal.timeInMillis
+            return null
         }
 
+        val targetTime = LocalTime.of(reminder.hour.coerceIn(0, 23), reminder.minute.coerceIn(0, 59))
         for (daysAhead in 0..7) {
-            val cal = Calendar.getInstance().apply {
-                add(Calendar.DAY_OF_YEAR, daysAhead)
-                set(Calendar.HOUR_OF_DAY, reminder.hour)
-                set(Calendar.MINUTE, reminder.minute)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            if (daysAhead == 0 && cal.before(now)) continue
-            val calDay = cal.get(Calendar.DAY_OF_WEEK)
-            val ourDay = if (calDay == Calendar.SUNDAY) 7 else calDay - 1
-            if (ourDay in reminder.repeatDays) return cal.timeInMillis
+            val candidateDate = now.toLocalDate().plusDays(daysAhead.toLong())
+            val candidate = candidateDate.atTime(targetTime).atZone(zoneId)
+            if (candidate.toInstant().toEpochMilli() <= nowMillis) continue
+            val isoDay = candidateDate.dayOfWeek.value // Monday=1..Sunday=7
+            if (isoDay in reminder.repeatDays) return candidate.toInstant().toEpochMilli()
         }
         return null
     }
+
+    private fun intervalTriggerKey(reminderId: Int): String = "$KEY_INTERVAL_TRIGGER_PREFIX$reminderId"
 
     private fun buildPendingIntent(
         reminder: Reminder,
@@ -207,6 +222,7 @@ class ReminderManager(context: Context) {
         private val LOCK = Any()
 
         private const val KEY_LIST = "reminder_list"
+        private const val KEY_INTERVAL_TRIGGER_PREFIX = "interval_next_trigger_"
         private const val FIXED_REQUEST_CODE = 1000
         private const val INTERVAL_REQUEST_CODE = 5000
         private const val SNOOZE_REQUEST_CODE = 9000
@@ -217,6 +233,7 @@ class ReminderManager(context: Context) {
         const val EXTRA_IS_INTERVAL = "is_interval"
         const val EXTRA_INTERVAL_MIN = "interval_min"
         const val EXTRA_TRIGGER_KIND = "trigger_kind"
+        const val EXTRA_REMINDER_DATE = "reminder_date"
 
         const val TRIGGER_KIND_ORIGINAL = "original"
         const val TRIGGER_KIND_SNOOZE = "snooze"

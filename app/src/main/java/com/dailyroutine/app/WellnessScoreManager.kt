@@ -5,7 +5,7 @@ import kotlin.math.roundToInt
 
 object WellnessScoreManager {
 
-    private const val PREFS_NAME = "wellness_score_history_pref"
+    internal const val PREFS_NAME = "wellness_score_history_pref"
     private const val KEY_SCORE_PREFIX = "score_"
 
     data class DailyHabitScore(val score: Int?, val trackedFactors: Int, val totalFactors: Int = 4)

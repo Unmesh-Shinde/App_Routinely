@@ -34,11 +34,7 @@ object HistoryDateOrder {
             }
 
             val firstDay = maxCalendar(monthStart, oldestAllowed)
-            val lastDay = if (sameMonth(monthCursor, today)) {
-                minCalendar(monthEnd, today)
-            } else {
-                minCalendar(monthEnd, today)
-            }
+            val lastDay = minCalendar(monthEnd, today)
             
             // Build groups for this month (ascending)
             val monthGroups = buildMonthGroups(firstDay, lastDay)
@@ -106,24 +102,16 @@ object HistoryDateOrder {
         return groups
     }
 
-    private fun Calendar.startOfDay(): Calendar = apply {
+    fun oldestSyncedDate(historyDays: Int, todayInput: Calendar = Calendar.getInstance()): Calendar =
+        (todayInput.clone() as Calendar).startOfDay().apply {
+            add(Calendar.DAY_OF_YEAR, -(historyDays - 1))
+        }
+
+    internal fun Calendar.startOfDay(): Calendar = apply {
         set(Calendar.HOUR_OF_DAY, 0)
         set(Calendar.MINUTE, 0)
         set(Calendar.SECOND, 0)
         set(Calendar.MILLISECOND, 0)
-    }
-
-    private fun sameMonth(a: Calendar, b: Calendar): Boolean =
-        a.get(Calendar.YEAR) == b.get(Calendar.YEAR) && a.get(Calendar.MONTH) == b.get(Calendar.MONTH)
-
-    private fun endOfCurrentMonthBoundedWeek(today: Calendar): Calendar {
-        val end = today.clone() as Calendar
-        while (end.get(Calendar.DAY_OF_WEEK) != Calendar.SUNDAY &&
-            end.get(Calendar.DAY_OF_MONTH) != end.getActualMaximum(Calendar.DAY_OF_MONTH)
-        ) {
-            end.add(Calendar.DAY_OF_YEAR, 1)
-        }
-        return end.startOfDay()
     }
 
     private fun maxCalendar(a: Calendar, b: Calendar): Calendar = if (a.before(b)) b.clone() as Calendar else a.clone() as Calendar

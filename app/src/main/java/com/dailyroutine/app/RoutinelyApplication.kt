@@ -2,7 +2,6 @@
 
 import android.app.Application
 import android.os.Build
-import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.GifDecoder
@@ -10,16 +9,18 @@ import coil.decode.ImageDecoderDecoder
 import coil.decode.SvgDecoder
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
-import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
-import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class RoutinelyApplication : Application(), ImageLoaderFactory {
-	private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+	private val backgroundErrorHandler = CoroutineExceptionHandler { _, error ->
+		AppLogger.e("RoutinelyApp", "Unhandled background coroutine error: ${error.message}", error)
+	}
+	private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + backgroundErrorHandler)
 
 	override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
 		.components {
@@ -46,21 +47,11 @@ class RoutinelyApplication : Application(), ImageLoaderFactory {
 
 	private fun initializeFirebaseSecurity() {
 		FirebaseApp.initializeApp(this)
-
-		val appCheck = FirebaseAppCheck.getInstance()
-		if (BuildConfig.DEBUG) {
-			appCheck.installAppCheckProviderFactory(
-				DebugAppCheckProviderFactory.getInstance(),
-			)
-		} else {
-			appCheck.installAppCheckProviderFactory(
-				PlayIntegrityAppCheckProviderFactory.getInstance(),
-			)
-		}
+		AppCheckInstaller.install(FirebaseAppCheck.getInstance())
 
 		FirebaseAuth.getInstance().signInAnonymously()
 			.addOnFailureListener { error ->
-				Log.e("RoutinelyFirebase", "Anonymous sign-in failed", error)
+				AppLogger.e("RoutinelyFirebase", "Anonymous sign-in failed", error)
 			}
 	}
 }

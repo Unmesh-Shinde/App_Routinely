@@ -71,4 +71,25 @@ object InsetHelper {
         }
         ViewCompat.requestApplyInsets(view)
     }
+
+    fun applySystemBarsAndImePadding(view: View) {
+        val baseLeft = view.paddingLeft
+        val baseTop = view.paddingTop
+        val baseRight = view.paddingRight
+        val baseBottom = view.paddingBottom
+
+        ViewCompat.setOnApplyWindowInsetsListener(view) { target, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            target.setPadding(
+                baseLeft + maxOf(bars.left, cutout.left),
+                baseTop + maxOf(bars.top, cutout.top),
+                baseRight + maxOf(bars.right, cutout.right),
+                baseBottom + maxOf(bars.bottom, ime.bottom)
+            )
+            insets
+        }
+        ViewCompat.requestApplyInsets(view)
+    }
 }
